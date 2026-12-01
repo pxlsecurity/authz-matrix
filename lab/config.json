@@ -1,0 +1,25 @@
+{
+  "base_url": "http://127.0.0.1:8081",
+  "scope": ["127.0.0.1:8081"],
+  "rate": 20,
+  "default_owner": "alice",
+  "session_check": {"path": "/api/me"},
+  "identities": {
+    "alice": {"headers": {"Authorization": "Bearer token-alice"}},
+    "bob": {"headers": {"Authorization": "Bearer token-bob"}},
+    "carol": {"headers": {"Authorization": "Bearer token-carol"}},
+    "admin": {"headers": {"Authorization": "Bearer token-admin"}},
+    "anonymous": {"headers": {}}
+  },
+  "requests": [
+    {"name": "own profile", "path": "/api/me"},
+    {"name": "dashboard", "path": "/api/dashboard"},
+    {"name": "invoice 1001", "path": "/api/invoices/1001", "allow": ["admin"]},
+    {"name": "invoice 1002", "path": "/api/invoices/1002", "allow": ["admin"]},
+    {"name": "tenant users", "path": "/api/tenants/acme/users", "allow": ["bob", "admin"]},
+    {"name": "report export", "path": "/api/reports/7/export", "allow": ["bob", "admin"]},
+    {"name": "audit log", "path": "/api/admin/audit", "owner": "admin"},
+    {"name": "health", "path": "/api/health", "allow": ["bob", "carol", "admin", "anonymous"]},
+    {"name": "add note", "method": "POST", "path": "/api/invoices/1001/notes", "body": {"text": "hello"}}
+  ]
+}
