@@ -11,6 +11,8 @@ user A's invoice, a customer of one company can list the staff of another, or an
 - **Scope is enforced.** A request to a host that is not in `scope` is never sent.
 - **Polite.** Rate limited (two requests per second unless you change it), no redirects followed.
 
+![The matrix: one row per request, one column per user, red where a user received someone else's data](docs/report.png)
+
 > Use it only on systems you own or are authorised in writing to test.
 
 ## How it decides
@@ -55,8 +57,8 @@ Result:
   - report export: readable by other users: carol
 ```
 
-Open `authz-out/report.html` for the coloured matrix. The report also quotes a few shared values (for example the
-IBAN on the invoice) as proof.
+Open `authz-out/report.html` for the coloured matrix shown above. Below the matrix, each finding quotes a few values
+both users received (for example the IBAN on the invoice) as proof.
 
 ## Install
 
@@ -132,8 +134,10 @@ stops (or warns, if it expired during the run) so that an expired session is nev
 }
 ```
 
-Requests can also come from Burp: select items, "Save items", then
+Requests can also come from Burp Suite: select items in the proxy history, choose "Save items", then
 `authz-matrix import-burp items.xml --owner alice --scope app.example.com -o requests.json`.
+Both ways of saving (with and without base64 encoding) are read. The importer was checked against exports from
+Burp Suite 2026.11.
 
 ## Configuration reference
 

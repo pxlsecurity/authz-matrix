@@ -43,6 +43,19 @@ def to_json(rows, cfg):
     return json.dumps(to_dict(rows, cfg), indent=2)
 
 
+def _who(cell):
+    what = "the same data" if cell.verdict == SAME else "part of the data"
+    return f"`{cell.identity}` ({what}, HTTP {cell.status}, similarity {cell.similarity:.2f})"
+
+
+def _proof(finding, limit=4):
+    """A few values the owner and the other identity both received, shown once per finding."""
+    for cell in finding["cells"]:
+        if cell.proof:
+            return cell.proof[:limit]
+    return []
+
+
 def _short(cell):
     if cell is None:
         return "-"
@@ -68,11 +81,9 @@ def to_markdown(rows, cfg):
         row = finding["row"]
         out += [f"### {number}. {finding['title']}", "", f"- Request: `{row.method} {row.url}`",
                 f"- Data belongs to: `{row.owner}`"]
-        for cell in finding["cells"]:
-            line = f"- `{cell.identity}` received {'the same data' if cell.verdict == SAME else 'part of the data'} "
-            line += f"(HTTP {cell.status}, similarity {cell.similarity:.2f})"
-            out.append(line + (f": {cell.note}" if cell.note else ""))
-            out += [f"  - shared value: `{p}`" for p in cell.proof]
+        out.append("- Received by: " + ", ".join(_who(c) for c in finding["cells"]))
+        out += [f"- {c.identity}: {c.note}" for c in finding["cells"] if c.note]
+        out += [f"  - shared value: `{p}`" for p in _proof(finding)]
         if finding["public_like"]:
             out.append("- Every identity, signed in or not, got this answer. If the content is meant to be public, "
                        "add all identities to `allow` for this request.")
@@ -92,18 +103,26 @@ def to_markdown(rows, cfg):
 
 
 _CSS = """
-:root{--bg:#fff;--fg:#16181d;--muted:#5d6470;--line:#d9dde3;--same:#ffd9d6;--partial:#ffe9c2;--denied:#d8f1dd;
---diff:#e7ebf0;--allowed:#dbe8ff;--error:#ecdcf5}
-@media (prefers-color-scheme:dark){:root{--bg:#14161a;--fg:#e8eaee;--muted:#9aa2ae;--line:#2c313a;--same:#6b2320;
---partial:#5e4413;--denied:#1d4a2a;--diff:#262b33;--allowed:#1f3a66;--error:#46285a}}
-body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;margin:0;padding:24px 16px}
-main{max-width:1200px;margin:auto}h1{margin:0 0 4px}p.sub{color:var(--muted);margin:0 0 24px}
-.wrap{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid var(--line);padding:6px 10px;
-text-align:left;white-space:nowrap}td.req{white-space:normal;min-width:220px}td small{color:var(--muted);display:block}
-.SAME{background:var(--same);font-weight:600}.PARTIAL{background:var(--partial)}.DENIED{background:var(--denied)}
-.DIFFERENT{background:var(--diff)}.ALLOWED{background:var(--allowed)}.ERROR{background:var(--error)}
-.finding{border:1px solid var(--line);border-left:5px solid #d6453d;padding:10px 14px;margin:0 0 12px;border-radius:4px}
-.finding h3{margin:0 0 6px;font-size:16px}code{font:13px ui-monospace,monospace}ul{margin:4px 0;padding-left:20px}
+:root{--bg:#fff;--fg:#16181d;--muted:#5d6470;--line:#d9dde3;--card:#f6f7f9;--same:#ffd9d6;--samefg:#8c1d18;
+--partial:#ffe9c2;--denied:#d8f1dd;--diff:#eceff3;--allowed:#dbe8ff;--error:#ecdcf5;--owner:#f6f7f9}
+@media (prefers-color-scheme:dark){:root{--bg:#14161a;--fg:#e8eaee;--muted:#9aa2ae;--line:#2c313a;--card:#1c1f25;
+--same:#7a2622;--samefg:#ffd9d6;--partial:#5e4413;--denied:#1d4a2a;--diff:#262b33;--allowed:#1f3a66;--error:#46285a;
+--owner:#1c1f25}}
+*{box-sizing:border-box}body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;margin:0;
+padding:24px 16px}main{max-width:1200px;margin:auto}h1{margin:0 0 4px}h2{margin:30px 0 12px}
+p.sub{color:var(--muted);margin:0 0 20px}p.sub b{color:var(--fg)}
+.wrap{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid var(--line);padding:7px 10px;
+text-align:left;white-space:nowrap;vertical-align:top}th{font-size:13px;color:var(--muted)}
+td.req{white-space:normal;min-width:240px}td small{color:var(--muted);display:block;font-weight:400;font-size:12px;
+overflow-wrap:anywhere}td{font-weight:600;font-size:13px}td.req{font-size:15px;font-weight:400}
+.SAME{background:var(--same);color:var(--samefg)}.SAME small{color:var(--samefg)}.PARTIAL{background:var(--partial)}
+.DENIED{background:var(--denied)}.DIFFERENT{background:var(--diff)}.ALLOWED{background:var(--allowed)}
+.ERROR{background:var(--error)}.OWNER{background:var(--owner);font-weight:400}td.none{color:var(--muted);font-weight:400}
+.legend{color:var(--muted);font-size:13px;line-height:2}.legend span{padding:2px 7px;border-radius:4px;font-weight:600;
+color:var(--fg)}.legend span.SAME{color:var(--samefg)}
+.finding{border:1px solid var(--line);border-left:5px solid #d6453d;padding:10px 14px;margin:0 0 12px;border-radius:6px;
+background:var(--card)}.finding h3{margin:0 0 6px;font-size:16px}
+code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}ul{margin:4px 0;padding-left:20px}
 """
 
 
@@ -112,44 +131,45 @@ def to_html(rows, cfg):
     names = list(identities)
     findings = summarise(rows, identities)
     esc = html.escape
+    sent = len([r for r in rows if r.cells])
     parts = ["<!doctype html><html lang='en'><head><meta charset='utf-8'>",
              "<meta name='viewport' content='width=device-width,initial-scale=1'>",
              f"<title>Access control matrix</title><style>{_CSS}</style></head><body><main>",
              "<h1>Access control matrix</h1>",
-             f"<p class='sub'>{len([r for r in rows if r.cells])} of {len(rows)} requests replayed as {len(names)} "
-             f"identities. {len(findings)} finding(s). Generated {esc(time.strftime('%Y-%m-%d %H:%M'))}.</p>",
-             ]
+             f"<p class='sub'>{sent} of {len(rows)} requests replayed as {len(names)} identities. "
+             f"<b>{len(findings)} finding(s).</b> Generated {esc(time.strftime('%Y-%m-%d %H:%M'))}.</p>"]
     if cfg.get("warnings"):
         parts.append("<h2>Warnings</h2><ul>" + "".join(f"<li>{esc(w)}</li>" for w in cfg["warnings"]) + "</ul>")
-    parts.append("<h2>Findings</h2>")
-    if not findings:
-        parts.append("<p>None. No identity received another identity's data.</p>")
-    for finding in findings:
-        row = finding["row"]
-        parts.append(f"<div class='finding'><h3>{esc(finding['title'])}</h3><code>{esc(row.method)} {esc(row.url)}"
-                     f"</code><ul><li>Data belongs to <code>{esc(row.owner)}</code></li>")
-        for cell in finding["cells"]:
-            proof = "".join(f"<li>shared value: <code>{esc(p)}</code></li>" for p in cell.proof)
-            parts.append(f"<li><code>{esc(cell.identity)}</code>: {cell.verdict}, HTTP {cell.status}, similarity "
-                         f"{cell.similarity:.2f}{' - ' + esc(cell.note) if cell.note else ''}"
-                         f"{'<ul>' + proof + '</ul>' if proof else ''}</li>")
-        if finding["public_like"]:
-            parts.append("<li>Every identity got this answer; it may be public content.</li>")
-        parts.append("</ul></div>")
-    parts.append("<h2>Matrix</h2><div class='wrap'><table><thead><tr><th>Request</th>"
+    parts.append("<div class='wrap'><table><thead><tr><th>Request</th>"
                  + "".join(f"<th>{esc(n)}</th>" for n in names) + "</tr></thead><tbody>")
     for row in rows:
         cells = _cell_map(row)
-        parts.append(f"<tr><td class='req'>{esc(row.name)}<small>{esc(row.note)}</small></td>")
+        parts.append(f"<tr><td class='req'><b>{esc(row.name)}</b><small>{esc(row.method)} "
+                     f"{esc(row.url)}</small>" + (f"<small>{esc(row.note)}</small>" if row.note else "") + "</td>")
         for name in names:
             cell = cells.get(name)
             if cell is None:
-                parts.append("<td>-</td>")
+                parts.append("<td class='none'>not sent</td>")
             else:
                 label = "owner" if cell.verdict == OWNER else cell.verdict
                 parts.append(f"<td class='{cell.verdict}' title='{esc(cell.note)}'>{label}<small>HTTP {cell.status}"
                              f" &middot; {cell.length} B</small></td>")
         parts.append("</tr>")
-    parts.append("</tbody></table></div><h2>Legend</h2><ul>"
-                 + "".join(f"<li><b>{k}</b>: {esc(v)}</li>" for k, v in LEGEND) + "</ul></main></body></html>")
+    parts.append("</tbody></table></div><p class='legend'>"
+                 + " ".join(f"<span class='{k}'>{k}</span> {esc(v)}." for k, v in LEGEND) + "</p>")
+    parts.append("<h2>Findings</h2>")
+    if not findings:
+        parts.append("<p>None. No identity received another identity's data.</p>")
+    for number, finding in enumerate(findings, 1):
+        row = finding["row"]
+        who = ", ".join(f"<b>{esc(c.identity)}</b> ({'same data' if c.verdict == SAME else 'part of the data'}, "
+                        f"HTTP {c.status})" for c in finding["cells"])
+        proof = "".join(f"<li><code>{esc(p)}</code></li>" for p in _proof(finding))
+        notes = "".join(f"<li>{esc(c.identity)}: {esc(c.note)}</li>" for c in finding["cells"] if c.note)
+        parts.append(f"<div class='finding'><h3>{number}. {esc(finding['title'])}</h3><code>{esc(row.method)} "
+                     f"{esc(row.url)}</code><ul><li>Data belongs to <b>{esc(row.owner)}</b>. Also received by {who}.</li>"
+                     + (f"<li>Values both received:<ul>{proof}</ul></li>" if proof else "") + notes
+                     + ("<li>Every identity got this answer; it may be public content.</li>" if finding["public_like"] else "")
+                     + "</ul></div>")
+    parts.append("</main></body></html>")
     return "".join(parts)

@@ -178,5 +178,111 @@ class Units(unittest.TestCase):
         self.assertEqual(items[0]["headers"], {"Accept": "application/json"})
 
 
+BURP_XML = """<?xml version="1.0"?>
+<!DOCTYPE items [
+<!ELEMENT items (item*)>
+<!ATTLIST items burpVersion CDATA "">
+<!ELEMENT item (time, url, host, port, protocol, method, path, extension, request, status, responselength, mimetype, response, comment)>
+]>
+<items burpVersion="2026.11.2" exportTime="Tue Dec 01 10:00:00 EET 2026">
+  <item>
+    <time>Tue Dec 01 09:58:11 EET 2026</time>
+    <url><![CDATA[https://app.example/api/orders/77?expand=lines&x=1]]></url>
+    <host ip="192.0.2.10">app.example</host>
+    <port>443</port>
+    <protocol>https</protocol>
+    <method><![CDATA[GET]]></method>
+    <path><![CDATA[/api/orders/77?expand=lines&x=1]]></path>
+    <extension>null</extension>
+    <request base64="true"><![CDATA[{get}]]></request>
+    <status>200</status>
+    <responselength>120</responselength>
+    <mimetype>JSON</mimetype>
+    <response base64="true"><![CDATA[SFRUUC8yIDIwMCBPSw0KDQp7fQ==]]></response>
+    <comment></comment>
+  </item>
+  <item>
+    <time>Tue Dec 01 09:58:15 EET 2026</time>
+    <url><![CDATA[https://app.example/api/orders]]></url>
+    <host ip="192.0.2.10">app.example</host>
+    <port>443</port>
+    <protocol>https</protocol>
+    <method><![CDATA[POST]]></method>
+    <path><![CDATA[/api/orders]]></path>
+    <extension>null</extension>
+    <request base64="false"><![CDATA[{post}]]></request>
+    <status>201</status>
+    <responselength>20</responselength>
+    <mimetype>JSON</mimetype>
+    <response base64="false"><![CDATA[HTTP/2 201 Created]]></response>
+    <comment></comment>
+  </item>
+  <item>
+    <time>Tue Dec 01 09:58:16 EET 2026</time>
+    <url><![CDATA[https://app.example/assets/app.9f3.js]]></url>
+    <host ip="192.0.2.10">app.example</host>
+    <port>443</port>
+    <protocol>https</protocol>
+    <method><![CDATA[GET]]></method>
+    <path><![CDATA[/assets/app.9f3.js]]></path>
+    <extension>js</extension>
+    <request base64="true"><![CDATA[{asset}]]></request>
+    <status>200</status>
+    <responselength>9</responselength>
+    <mimetype>script</mimetype>
+    <response base64="true"><![CDATA[SFRUUC8yIDIwMCBPSw==]]></response>
+    <comment></comment>
+  </item>
+  <item>
+    <time>Tue Dec 01 09:58:17 EET 2026</time>
+    <url><![CDATA[https://cdn.other.example/api/track]]></url>
+    <host ip="192.0.2.99">cdn.other.example</host>
+    <port>443</port>
+    <protocol>https</protocol>
+    <method><![CDATA[GET]]></method>
+    <path><![CDATA[/api/track]]></path>
+    <extension>null</extension>
+    <request base64="true"><![CDATA[{other}]]></request>
+    <status>204</status>
+    <responselength>0</responselength>
+    <mimetype></mimetype>
+    <response base64="true"><![CDATA[]]></response>
+    <comment></comment>
+  </item>
+</items>
+"""
+
+
+class BurpImport(unittest.TestCase):
+    """The file layout follows real "Save items" exports from Burp Suite 2026.11 (checked against three of them)."""
+
+    def test_import_burp(self):
+        import base64
+        b64 = lambda text: base64.b64encode(text.replace("\n", "\r\n").encode()).decode()
+        get = ("GET /api/orders/77?expand=lines&x=1 HTTP/2\nHost: app.example\nCookie: sid=SECRETSID\n"
+               "Authorization: Bearer SECRETTOKEN\nAccept: application/json\nUser-Agent: Mozilla/5.0\n\n")
+        post = ("POST /api/orders HTTP/2\r\nHost: app.example\r\nContent-Type: application/json\r\n"
+                "X-Csrf-Token: SECRETCSRF\r\nContent-Length: 14\r\n\r\n{\"item\": \"a:b\"}")
+        asset = "GET /assets/app.9f3.js HTTP/2\nHost: app.example\n\n"
+        other = "GET /api/track HTTP/2\nHost: cdn.other.example\n\n"
+        xml = BURP_XML.replace("{get}", b64(get)).replace("{post}", post).replace("{asset}", b64(asset)).replace("{other}", b64(other))
+        path = os.path.join(tempfile.mkdtemp(), "items.xml")
+        with open(path, "w", newline="") as handle:
+            handle.write(xml)
+        items = importers.from_burp(path, "alice", ["app.example"])
+        self.assertEqual([(i["method"], i["url"]) for i in items],
+                         [("GET", "https://app.example/api/orders/77?expand=lines&x=1"), ("POST", "https://app.example/api/orders")])
+        self.assertEqual(items[0]["headers"], {"Accept": "application/json", "User-Agent": "Mozilla/5.0"})
+        self.assertEqual(items[1]["headers"], {"Content-Type": "application/json"})
+        self.assertEqual(items[1]["body"], '{"item": "a:b"}')
+        self.assertEqual({i["owner"] for i in items}, {"alice"})
+        self.assertNotIn("SECRET", json.dumps(items))
+        self.assertEqual(len(importers.from_burp(path, "alice")), 3)                      # no scope: other host kept
+        self.assertEqual(len(importers.from_burp(path, "alice", ["app.example"], True)), 3)  # static file kept on request
+        out = os.path.join(tempfile.mkdtemp(), "r.json")
+        self.assertEqual(cli.main(["import-burp", path, "--owner", "alice", "--scope", "app.example", "-o", out]), 0)
+        self.assertEqual(len(json.load(open(out))), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

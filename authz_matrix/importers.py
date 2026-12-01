@@ -57,8 +57,10 @@ def from_burp(path, owner, scope=(), include_static=False):
         if raw is None or not url or not _keep(url, scope, include_static):
             continue
         data = base64.b64decode(raw.text or "") if raw.get("base64") == "true" else (raw.text or "").encode()
-        head, _, body = data.partition(b"\r\n\r\n")
-        lines = head.decode("utf-8", "replace").split("\r\n")
+        # Items saved without base64 lose their CR characters when the XML is read, so accept both line endings.
+        parts = re.split(rb"\r?\n\r?\n", data, maxsplit=1)
+        head, body = parts[0], (parts[1] if len(parts) > 1 else b"")
+        lines = head.decode("utf-8", "replace").replace("\r\n", "\n").split("\n")
         headers = dict(line.split(": ", 1) for line in lines[1:] if ": " in line)
         item = {"method": lines[0].split(" ")[0].upper(), "url": url, "owner": owner, "headers": _clean(headers)}
         if body:
