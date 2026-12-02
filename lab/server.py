@@ -23,6 +23,7 @@ INVOICES = {
     1001: {"id": 1001, "owner": 1, "tenant": "acme", "customer": "Northwind Traders", "amount": 4820.50, "iban": "DE89370400440532013000"},
     1002: {"id": 1002, "owner": 1, "tenant": "acme", "customer": "Fabrikam Ltd", "amount": 129.00, "iban": "GB29NWBK60161331926819"},
 }
+CALLS = []
 REPORT = {"id": 7, "tenant": "acme", "title": "Q3 revenue", "rows": [["July", 18200], ["August", 20110], ["September", 19870]]}
 
 
@@ -70,8 +71,43 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"events": [{"actor": "alice", "action": "invoice.create", "id": 1002}]})
         return self.reply(404, {"error": "not found"})
 
-    def do_POST(self):
-        self.reply(200 if self.user() else 401, {"saved": bool(self.user())})
+    def write(self):
+        """Write endpoints. Nothing is stored; CALLS records what arrived so tests can check it."""
+        user, path = self.user(), self.path.split("?")[0]
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        CALLS.append((self.command, path, raw.decode("utf-8", "replace"), user["name"] if user else None))
+        try:
+            body = json.loads(raw) if raw else {}
+        except ValueError:
+            body = {}
+        if path == "/api/webhooks/test":               # BUG: no sign-in check on a write
+            if not body.get("url"):
+                return self.reply(422, {"error": "url is required"})
+            return self.reply(200, {"sent": True})
+        if user is None:
+            return self.reply(401, {"error": "sign in first"})
+        if path == "/api/admin/settings":              # BUG: the input is validated before the role is checked
+            if "retention_days" not in body:
+                return self.reply(422, {"error": "retention_days is required"})
+            if user["role"] != "admin":
+                return self.reply(403, {"error": "admins only"})
+            return self.reply(200, {"saved": True})
+        if path.startswith("/api/admin/users/"):       # correct: role first, then the record
+            if user["role"] != "admin":
+                return self.reply(403, {"error": "admins only"})
+            return self.reply(404, {"error": "no such user"})
+        if path == "/api/invoices":                    # correct: every user may create an invoice
+            if not body.get("customer"):
+                return self.reply(422, {"error": "customer is required"})
+            return self.reply(201, {"id": 1003})
+        if path.startswith("/api/invoices/") and self.command == "DELETE":
+            return self.reply(404, {"error": "no such invoice"})
+        if path in ("/api/jobs/run", "/api/sessions/revoke-all"):   # acts without a body
+            return self.reply(200, {"done": True})
+        return self.reply(200, {"saved": True})        # for example notes: accepts anything from a signed-in user
+
+    do_POST = do_PUT = do_PATCH = do_DELETE = write
 
 
 def make_server(port=8081):

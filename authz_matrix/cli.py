@@ -1,4 +1,4 @@
-"""Command line: run, import-har, import-burp."""
+"""Command line: run, writes, init, import-har, import-burp."""
 
 import argparse
 import json
@@ -11,6 +11,7 @@ from .core import ConfigError, check_sessions, load_config, refused_everywhere, 
 from .httpc import Client
 from .importers import from_burp, from_har, guess_session_check, hosts_in_har, identity_from_har
 from .report import to_html, to_json, to_markdown
+from . import writes
 
 SECRET_HEADERS = re.compile(r"^(authorization|cookie|set-cookie|x-api-key|x-csrf-token|x-xsrf-token)$", re.I)
 
@@ -158,6 +159,56 @@ def cmd_run(args):
     return 1 if findings and not args.no_fail else 0
 
 
+def cmd_writes(args):
+    if args.env_file:
+        load_env_file(args.env_file)
+    cfg = load_config(args.config, need_requests=not args.endpoints)
+    if args.rate is not None:
+        cfg["rate"] = args.rate
+    for name in args.identity or []:
+        if name not in cfg["identities"]:
+            raise ConfigError(f"--as {name}: no such identity in the configuration")
+    targets = writes.plan(cfg, args.endpoints, args.include, args.skip, args.only, args.base_path or "")
+    todo = [t for t in targets if not t.skip]
+    os.makedirs(args.out, exist_ok=True)
+    plan_path = os.path.join(args.out, "writes-plan.md")
+    with open(plan_path, "w", encoding="utf-8") as handle:
+        handle.write(writes.plan_markdown(targets))
+    print(f"authz-matrix {__version__}: write-permission sweep, {len(todo)} endpoint(s) to send, "
+          f"{len(targets) - len(todo)} left out", file=sys.stderr)
+    for target in targets:
+        print(f"  {'skip' if target.skip else 'send'}  {target.name}" + (f"   ({target.skip})" if target.skip else ""),
+              file=sys.stderr)
+    if not args.send:
+        print(f"\nNothing was sent. The plan is in {plan_path}. Read it, then run again with --send.", file=sys.stderr)
+        return 0
+    if not todo:
+        print("nothing to send", file=sys.stderr)
+        return 0
+    client = Client(rate=cfg["rate"], timeout=cfg["timeout"], proxy=args.proxy, insecure=args.insecure)
+    if not args.skip_check:
+        expired = check_sessions(cfg, client)
+        if expired:
+            print("error: these identities are not signed in (the session check failed): " + ", ".join(expired)
+                  + ". Capture fresh sessions, or pass --skip-check to run anyway.", file=sys.stderr)
+            return 2
+
+    def progress(index, total, target):
+        print(f"[{index}/{total}] {target.name}  " + " ".join(f"{n}={c[0]}" for n, c in target.cells.items()),
+              file=sys.stderr)
+
+    names = writes.sweep(cfg, client, targets, args.identity, progress)
+    for name, render in (("writes.md", writes.to_markdown), ("writes.json", writes.to_json), ("writes.html", writes.to_html)):
+        with open(os.path.join(args.out, name), "w", encoding="utf-8") as handle:
+            handle.write(render(cfg, targets, names, client.sent))
+    no_auth, review = writes.findings(cfg, targets, names)
+    print(f"\n{client.sent} request(s) sent. {len(no_auth)} write(s) need no sign-in, {len(review)} to review. "
+          f"Reports are in {args.out}/", file=sys.stderr)
+    for target, who in no_auth:
+        print(f"  - {target.name}: no sign-in needed", file=sys.stderr)
+    return 1 if no_auth and not args.no_fail else 0
+
+
 def cmd_import(args):
     scope = [s.lower() for s in (args.scope or [])]
     loader = from_har if args.command == "import-har" else from_burp
@@ -195,6 +246,27 @@ def main(argv=None):
     p_run.add_argument("--skip-check", action="store_true", help="do not call session_check before and after the run")
     p_run.add_argument("--no-fail", action="store_true", help="exit with 0 even when there are findings")
     p_run.set_defaults(func=cmd_run)
+
+    p_wr = sub.add_parser("writes", help="send every write endpoint with an empty body and show who is refused")
+    p_wr.add_argument("config", help="configuration file (JSON)")
+    p_wr.add_argument("--endpoints", help="more endpoints: a request list, or endpoints.json from spa-endpoint-map")
+    p_wr.add_argument("--base-path", help="value for a base address that spa-endpoint-map shows as {base}, for example /api/v2 "
+                      "(default: empty, the address starts at the site root)")
+    p_wr.add_argument("--send", action="store_true", help="send the requests. Without this only the plan is written")
+    p_wr.add_argument("--as", dest="identity", action="append", metavar="IDENTITY", help="send only as this identity "
+                      "(repeatable; default: all)")
+    p_wr.add_argument("--include", action="append", metavar="REGEX", help="also send endpoints left out by default "
+                      "(action-style operations, DELETE on a collection) whose line matches")
+    p_wr.add_argument("--skip", action="append", metavar="REGEX", help="leave out endpoints whose line matches")
+    p_wr.add_argument("--only", action="append", help="keep only endpoints whose line contains this text")
+    p_wr.add_argument("-o", "--out", default="authz-out", help="output folder (default: authz-out)")
+    p_wr.add_argument("--rate", type=float, help="requests per second (overrides the configuration)")
+    p_wr.add_argument("--proxy", help="send traffic through this proxy, for example http://127.0.0.1:8080")
+    p_wr.add_argument("--insecure", action="store_true", help="do not verify TLS certificates")
+    p_wr.add_argument("--env-file", help="file with NAME=value lines for the ${NAME} references in the configuration")
+    p_wr.add_argument("--skip-check", action="store_true", help="do not call session_check before the sweep")
+    p_wr.add_argument("--no-fail", action="store_true", help="exit with 0 even when a write needs no sign-in")
+    p_wr.set_defaults(func=cmd_writes)
 
     p_init = sub.add_parser("init", help="build the whole configuration from one browser HAR file per user")
     p_init.add_argument("--har", action="append", required=True, metavar="NAME=FILE", help="a user and the HAR file of "

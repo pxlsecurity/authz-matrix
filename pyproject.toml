@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "authz-matrix"
-version = "1.0.0"
+version = "1.1.0"
 description = "Replay the same requests as several identities and show who received data they should not"
 readme = "README.md"
 requires-python = ">=3.8"

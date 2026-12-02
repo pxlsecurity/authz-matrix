@@ -20,6 +20,14 @@
     {"name": "report export", "path": "/api/reports/7/export", "allow": ["bob", "admin"]},
     {"name": "audit log", "path": "/api/admin/audit", "owner": "admin"},
     {"name": "health", "path": "/api/health", "allow": ["bob", "carol", "admin", "anonymous"]},
-    {"name": "add note", "method": "POST", "path": "/api/invoices/1001/notes", "body": {"text": "hello"}}
+    {"name": "add note", "method": "POST", "path": "/api/invoices/1001/notes", "body": {"text": "hello"}},
+    {"name": "create invoice", "method": "POST", "path": "/api/invoices", "body": {"customer": "Contoso", "amount": 10}},
+    {"name": "change settings", "method": "PUT", "path": "/api/admin/settings?audit=1", "owner": "admin", "body": {"retention_days": 30}},
+    {"name": "change user role", "method": "PATCH", "path": "/api/admin/users/2", "owner": "admin", "body": {"role": "admin"}},
+    {"name": "test webhook", "method": "POST", "path": "/api/webhooks/test", "body": {"url": "https://hooks.example.org/x"}},
+    {"name": "delete invoice", "method": "DELETE", "path": "/api/invoices/1002"},
+    {"name": "delete all invoices", "method": "DELETE", "path": "/api/invoices"},
+    {"name": "run export job", "method": "POST", "path": "/api/jobs/run"},
+    {"name": "sign out everywhere", "method": "POST", "path": "/api/sessions/revoke-all"}
   ]
 }

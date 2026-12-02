@@ -8,6 +8,8 @@ user A's invoice, a customer of one company can list the staff of another, or an
 
 - **No dependencies.** Python 3.8 or newer, standard library only.
 - **Read-only by default.** Only `GET`, `HEAD` and `OPTIONS` are replayed unless you pass `--allow-writes`.
+- **A separate sweep for writes.** `authz-matrix writes` sends every write endpoint with an empty body and shows
+  who is refused before the server looks at the input. [More below](#write-permission-sweep).
 - **Scope is enforced.** A request to a host that is not in `scope` is never sent.
 - **Polite.** Rate limited (two requests per second unless you change it), no redirects followed.
 
@@ -140,6 +142,73 @@ Requests can also come from Burp Suite: select items in the proxy history, choos
 Both ways of saving (with and without base64 encoding) are read. The importer was checked against exports from
 Burp Suite 2026.11.
 
+## Write-permission sweep
+
+Reads tell you who can see data. This tells you who may *change* it, without replaying real changes.
+
+A request that changes data names the record and the new values in its body. Sent with an empty body it cannot
+change an existing record, but the server must still decide whether the caller may use the operation at all. The
+status code shows which came first, the permission check or the input check:
+
+| Verdict | Answer | Meaning |
+|---|---|---|
+| `REFUSED` | 401, 403, redirect to sign-in | The permission was checked and the caller was refused. |
+| `REACHED` | 400, 409, 415, 422 | The request got past the permission check and was stopped by input validation. |
+| `ACCEPTED` | 2xx | The server accepted an empty write. |
+| `UNCLEAR` | 404, 405 and similar | Not found for this caller. Proves nothing. |
+| `ERROR` | network error, 429, 5xx | No conclusion. |
+
+![The sweep on the lab: one row per write endpoint, one column per user](docs/writes.png)
+
+```sh
+authz-matrix writes config.json                    # writes the plan, sends nothing
+authz-matrix writes config.json --send             # sends, and writes writes.html, writes.md, writes.json
+```
+
+The first command lists what would be sent and what is left out. Read it before you send. Three things keep the
+sweep from changing data:
+
+- **Empty body.** Every request goes out with `{}` (or an empty form), never with the captured body.
+- **Identifiers replaced.** Numbers, UUIDs and long tokens in the address become values that cannot exist
+  (`/users/42` becomes `/users/0`), and the query string is dropped.
+- **Operations that act without a body are left out**: sign out everywhere, run a job, reset, checkout and similar
+  words in the address, and `DELETE` on an address without an identifier. Bring one back with `--include REGEX`;
+  take more out with `--skip REGEX`.
+
+The write endpoints come from the requests in your configuration (the `POST`, `PUT`, `PATCH` and `DELETE` requests of
+the captured session). To cover operations your test account never used, add the endpoint list from
+[spa-endpoint-map](https://github.com/pxlsecurity/spa-endpoint-map), which reads them from the application's
+JavaScript:
+
+```sh
+spamap scan saved-bundles -o map
+authz-matrix writes config.json --endpoints map/endpoints.json --env-file secrets.env --send
+```
+
+Reading the result:
+
+- **A write that needs no sign-in** (`REACHED` or `ACCEPTED` for the anonymous caller) is reported as a finding and
+  sets exit code 1. Registration and sign-in endpoints are meant to be open: judge each line.
+- **To review** lists signed-in callers that got past the permission check. That is correct when the role is meant
+  to use the operation, and a finding when it is not (a normal user reaching an administration endpoint). Lines with
+  a sensitive-looking address come first, and the report says when another signed-in identity was refused on the
+  same endpoint.
+- An answer that is the same for every identity, anonymous included, may be a generic reply from a gateway. The
+  matrix shows the first 140 characters of each answer so you can tell.
+
+Use a test environment or test accounts. An empty body cannot change an existing record, but a create operation
+that does not validate its input can store an empty record, and an operation the skip list does not recognise may
+act. `ACCEPTED` cells show where that may have happened.
+
+| Option | Meaning |
+|---|---|
+| `--send` | Send the requests. Without it only the plan is written. |
+| `--endpoints FILE` | More endpoints: a request list, or `endpoints.json` from spa-endpoint-map. |
+| `--base-path PATH` | Value for a base address that spa-endpoint-map shows as `{base}` (default: the site root). |
+| `--as IDENTITY` | Send only as this identity. Repeatable. |
+| `--include REGEX`, `--skip REGEX`, `--only TEXT` | Bring back, leave out or select endpoints. |
+| `--rate`, `--proxy`, `--insecure`, `--env-file`, `--skip-check`, `--no-fail`, `-o` | As for `run`. |
+
 ## Configuration reference
 
 | Key | Default | Meaning |
@@ -177,6 +246,15 @@ A request has `method` (default `GET`), `url` or `path`, and optional `name`, `h
   another user's data (basket, basket item, user record, user list) and none of the protected ones (addresses,
   cards). It has not yet been used on a large application.
 
+- The write-permission sweep was checked on OWASP Juice Shop with 41 write endpoints taken from its JavaScript by
+  spa-endpoint-map: 37 sent, 4 left out (checkout, password reset, erasure request, disabling two-factor sign-in).
+  It reported six writes that need no sign-in. Two are open by design (registration and its security answer); the
+  others include changing a product review without signing in. It also showed the cost of the method: Juice Shop
+  does not validate several create operations, so empty addresses, cards and complaints were stored for the test
+  users.
+- The sweep reads status codes. An application that answers 200 with an error inside, or 404 for everything it
+  refuses, gives `ACCEPTED` or `UNCLEAR` where a person would see a refusal: add `denied_patterns` for the first
+  case.
 - It compares answers; it does not understand your business rules. `SAME` on content that is meant to be shared is
   not a vulnerability: add the identities to `allow`.
 - It tests the object identifiers present in the captured requests. Capture as the user who owns interesting data.

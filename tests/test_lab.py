@@ -9,7 +9,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "lab"))
 
-from authz_matrix import cli, compare, core, importers  # noqa: E402
+from authz_matrix import cli, compare, core, importers, writes  # noqa: E402
+from authz_matrix.httpc import Client  # noqa: E402
 import server  # noqa: E402
 
 
@@ -283,6 +284,117 @@ class BurpImport(unittest.TestCase):
         self.assertEqual(cli.main(["import-burp", path, "--owner", "alice", "--scope", "app.example", "-o", out]), 0)
         self.assertEqual(len(json.load(open(out))), 2)
 
+
+
+class WriteSweep(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = server.make_server(0)
+        port = cls.httpd.server_address[1]
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        raw = json.load(open(os.path.join(ROOT, "lab", "config.json")))
+        raw["base_url"], raw["scope"], raw["rate"] = f"http://127.0.0.1:{port}", [f"127.0.0.1:{port}"], 0
+        cls.tmp = tempfile.mkdtemp()
+        cls.cfg_path = os.path.join(cls.tmp, "config.json")
+        json.dump(raw, open(cls.cfg_path, "w"))
+        cls.cfg = core.load_config(cls.cfg_path)
+        del server.CALLS[:]
+        cls.targets = writes.plan(cls.cfg)
+        cls.client = Client(rate=0)
+        cls.names = writes.sweep(cls.cfg, cls.client, cls.targets)
+        cls.calls = list(server.CALLS)
+        cls.by_name = {t.name: t for t in cls.targets}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+
+    def verdicts(self, name):
+        return {n: c[0] for n, c in self.by_name[name].cells.items()}
+
+    def test_only_empty_bodies_were_sent(self):
+        self.assertTrue(self.calls)
+        self.assertEqual({body for _, _, body, _ in self.calls}, {"{}"})
+
+    def test_identifiers_and_query_strings_are_removed(self):
+        paths = {path for _, path, _, _ in self.calls}
+        self.assertIn("/api/admin/users/0", paths)
+        self.assertIn("/api/invoices/0", paths)
+        self.assertIn("/api/invoices/0/notes", paths)
+        self.assertFalse(any("1001" in p or "1002" in p or p.endswith("/users/2") for p in paths))
+        self.assertIn("PUT /api/admin/settings", self.by_name)
+
+    def test_operations_that_act_without_a_body_are_not_sent(self):
+        sent = {path for _, path, _, _ in self.calls}
+        for path, reason in (("/api/jobs/run", "run"), ("/api/sessions/revoke-all", "revoke")):
+            self.assertNotIn(path, sent)
+            self.assertIn(reason, self.by_name["POST " + path].skip)
+        self.assertNotIn(("DELETE", "/api/invoices"), {(m, p) for m, p, _, _ in self.calls})
+        self.assertIn("whole collection", self.by_name["DELETE /api/invoices"].skip)
+
+    def test_write_without_sign_in_is_found(self):
+        self.assertEqual(self.verdicts("POST /api/webhooks/test")["anonymous"], "REACHED")
+        no_auth, _ = writes.findings(self.cfg, self.targets, self.names)
+        self.assertEqual([t.name for t, _ in no_auth], ["POST /api/webhooks/test"])
+
+    def test_validation_before_the_role_check_is_listed_first(self):
+        v = self.verdicts("PUT /api/admin/settings")
+        self.assertEqual((v["bob"], v["carol"], v["anonymous"]), ("REACHED", "REACHED", "REFUSED"))
+        _, review = writes.findings(self.cfg, self.targets, self.names)
+        self.assertEqual(review[0][0].name, "PUT /api/admin/settings")
+        self.assertTrue(review[0][2])
+
+    def test_correct_role_check_is_clean(self):
+        v = self.verdicts("PATCH /api/admin/users/0")
+        self.assertEqual((v["alice"], v["bob"], v["anonymous"], v["admin"]), ("REFUSED", "REFUSED", "REFUSED", "UNCLEAR"))
+        _, review = writes.findings(self.cfg, self.targets, self.names)
+        self.assertNotIn("PATCH /api/admin/users/0", [t.name for t, _, _, _ in review])
+
+    def test_accepted_empty_write_and_not_found(self):
+        self.assertEqual(self.verdicts("POST /api/invoices/0/notes")["bob"], "ACCEPTED")
+        self.assertEqual(self.verdicts("DELETE /api/invoices/0")["bob"], "UNCLEAR")
+
+    def test_command_plans_first_and_sends_only_when_told(self):
+        out = os.path.join(self.tmp, "w")
+        del server.CALLS[:]
+        self.assertEqual(cli.main(["writes", self.cfg_path, "-o", out]), 0)
+        self.assertEqual(server.CALLS, [])
+        plan = open(os.path.join(out, "writes-plan.md")).read()
+        self.assertIn("POST /api/jobs/run", plan)
+        self.assertFalse(os.path.exists(os.path.join(out, "writes.json")))
+        self.assertEqual(cli.main(["writes", self.cfg_path, "-o", out, "--send", "--as", "bob", "--as", "anonymous",
+                                   "--include", "jobs/run"]), 1)
+        self.assertIn(("POST", "/api/jobs/run", "{}", "bob"), server.CALLS)
+        self.assertEqual({user for _, _, _, user in server.CALLS if user} - {"alice", "bob", "carol", "admin"}, set())
+        self.assertNotIn("carol", {user for m, p, _, user in server.CALLS if p != "/api/me"})
+        report = json.load(open(os.path.join(out, "writes.json")))
+        self.assertEqual(report["no_sign_in_needed"][0]["endpoint"], "POST /api/webhooks/test")
+        self.assertIn("REACHED", open(os.path.join(out, "writes.html")).read())
+        self.assertNotIn("token-", open(os.path.join(out, "writes.json")).read())
+
+    def test_endpoints_from_spa_endpoint_map(self):
+        path = os.path.join(self.tmp, "endpoints.json")
+        with open(path, "w") as handle:
+          json.dump({"tool": "spamap", "endpoints": [
+            {"method": "DELETE", "path": "/api/admin/users/{t}", "kind": "api"},
+            {"method": "PUT", "path": "{base}/users/{id}/roles", "kind": "api"},
+            {"method": "GET", "path": "/api/orders", "kind": "api"},
+            {"method": "POST", "path": "https://other.example.org/api/x", "kind": "api"},
+            {"method": "WS", "path": "/socket", "kind": "socket"}]}, handle)
+        targets = {t.name: t for t in writes.plan(self.cfg, path)}
+        self.assertEqual(targets["DELETE /api/admin/users/0"].skip, "")
+        self.assertEqual(targets["PUT /users/0/roles"].skip, "")              # {base} defaults to the site root
+        self.assertEqual(targets["POST /api/x"].skip, "out of scope")
+        self.assertNotIn("GET /api/orders", targets)
+        with_base = {t.name: t for t in writes.plan(self.cfg, path, base_path="/api/v2")}
+        self.assertEqual(with_base["PUT /api/v2/users/0/roles"].skip, "")
+
+    def test_neutral_segments(self):
+        for segment, expected in (("1001", "0"), ("{id}", "0"), (":userId", "0"), ("invoices", "invoices"),
+                                  ("3f2b8c1e-9d4a-4c6b-8a1f-0e2d3c4b5a69", writes.NIL_UUID),
+                                  ("64f1a2b3c4d5e6f7a8b9c0d1", "0" * 24), ("ECBB9508D1B63F4B", "0" * 16),
+                                  ("settings", "settings"), ("v2", "v2")):
+            self.assertEqual(writes.neutral_segment(segment)[0], expected, segment)
 
 
 class EmptyAnswers(unittest.TestCase):

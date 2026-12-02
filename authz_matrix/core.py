@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlsplit
 
+from . import __version__
 from .compare import holds_no_data, shared_values, similarity
 from .httpc import Client
 
@@ -82,7 +83,7 @@ def load_json(path):
         raise ConfigError(f"{path} is not valid JSON: {exc}")
 
 
-def load_config(path):
+def load_config(path, need_requests=True):
     cfg = load_json(path)
     base_dir = os.path.dirname(os.path.abspath(path))
     if not isinstance(cfg.get("identities"), dict) or not cfg["identities"]:
@@ -94,7 +95,9 @@ def load_config(path):
     requests = cfg.get("requests")
     if isinstance(requests, str):
         requests = load_json(os.path.join(base_dir, requests))
-    if not isinstance(requests, list) or not requests:
+    if requests is None and not need_requests:
+        requests = []
+    elif not isinstance(requests, list) or not requests:
         raise ConfigError("'requests' must be a list of requests or the name of a JSON file holding one")
     scope = [s.lower() for s in cfg.get("scope", [])]
     if not scope:
@@ -157,7 +160,7 @@ def classify(baseline, resp, cfg, allowed, floor):
 
 def _headers_for(request_headers, identity):
     headers = {k: v for k, v in (request_headers or {}).items() if k.lower() not in STRIP_HEADERS}
-    headers.setdefault("User-Agent", "authz-matrix/1.0")
+    headers.setdefault("User-Agent", "authz-matrix/" + __version__)
     headers.update(identity.headers)
     return headers
 
