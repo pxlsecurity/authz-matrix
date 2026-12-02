@@ -175,6 +175,10 @@ A request has `method` (default `GET`), `url` or `path`, and optional `name`, `h
 
 ## Limits
 
+- Checked on OWASP Juice Shop 17 with two registered users: it reported the four endpoints that give one user
+  another user's data (basket, basket item, user record, user list) and none of the protected ones (addresses,
+  cards). It has not yet been used on a large application.
+
 - It compares answers; it does not understand your business rules. `SAME` on content that is meant to be shared is
   not a vulnerability: add the identities to `allow`.
 - It tests the object identifiers present in the captured requests. Capture as the user who owns interesting data.
