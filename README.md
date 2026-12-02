@@ -1,5 +1,7 @@
 # authz-matrix
 
+[![tests](https://github.com/pxlsecurity/authz-matrix/actions/workflows/tests.yml/badge.svg)](https://github.com/pxlsecurity/authz-matrix/actions/workflows/tests.yml)
+
 Replay the same requests as several users, and see who received data they should not.
 
 Broken access control is the most common serious finding in web application and API penetration tests: user B can read
