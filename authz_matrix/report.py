@@ -5,7 +5,7 @@ import json
 import time
 
 from . import __version__
-from .core import ALLOWED, DENIED, DIFFERENT, ERROR, OWNER, PARTIAL, SAME, summarise
+from .core import ALLOWED, DENIED, DIFFERENT, EMPTY, ERROR, OWNER, PARTIAL, SAME, summarise
 
 LEGEND = [
     (SAME, "got the same data as the owner (finding)"),
@@ -13,6 +13,7 @@ LEGEND = [
     (DIFFERENT, "got an answer with other content, usually the caller's own data"),
     (DENIED, "refused"),
     (ALLOWED, "same data, and the configuration allows it"),
+    (EMPTY, "same answer, but the owner's answer holds no data: proves nothing"),
     (ERROR, "network error or server error"),
 ]
 
@@ -116,7 +117,7 @@ text-align:left;white-space:nowrap;vertical-align:top}th{font-size:13px;color:va
 td.req{white-space:normal;min-width:240px}td small{color:var(--muted);display:block;font-weight:400;font-size:12px;
 overflow-wrap:anywhere}td{font-weight:600;font-size:13px}td.req{font-size:15px;font-weight:400}
 .SAME{background:var(--same);color:var(--samefg)}.SAME small{color:var(--samefg)}.PARTIAL{background:var(--partial)}
-.DENIED{background:var(--denied)}.DIFFERENT{background:var(--diff)}.ALLOWED{background:var(--allowed)}
+.EMPTY{background:var(--diff);font-weight:400}.DENIED{background:var(--denied)}.DIFFERENT{background:var(--diff)}.ALLOWED{background:var(--allowed)}
 .ERROR{background:var(--error)}.OWNER{background:var(--owner);font-weight:400}td.none{color:var(--muted);font-weight:400}
 .legend{color:var(--muted);font-size:13px;line-height:2}.legend span{padding:2px 7px;border-radius:4px;font-weight:600;
 color:var(--fg)}.legend span.SAME{color:var(--samefg)}

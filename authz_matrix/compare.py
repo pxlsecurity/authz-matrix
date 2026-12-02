@@ -51,3 +51,12 @@ def shared_values(text_a, text_b, limit=5):
     common = set(_leaves(json_a)) & set(_leaves(json_b))
     picked = sorted((p.lstrip("."), v) for p, v in common if len(v) > 4 and v not in ("null", "true", "false"))
     return [f"{path} = {value[:60]}" for path, value in picked[:limit]]
+
+
+def holds_no_data(text):
+    """True when an answer carries nothing that could belong to a user: an empty list, {"ok": true}, a bare status."""
+    parsed = _as_json(text)
+    if parsed is None:
+        return len(text.strip()) < 40
+    values = [v for _, v in _leaves(parsed) if v not in ("null", "true", "false")]
+    return len(values) <= 1

@@ -29,6 +29,7 @@ as every other identity and compares each answer with the owner's answer.
 | `DIFFERENT` | The identity got an answer with other content, usually its own data. Normal. |
 | `DENIED` | Refused (401, 403, 404, a redirect to sign-in, or a body matching `denied_patterns`). Correct. |
 | `ALLOWED` | Same data, and you listed this identity under `allow` for the request. |
+| `EMPTY` | The same answer as the owner's, but the owner's answer holds no data (an empty list, `{"ok":true}`). Proves nothing. |
 | `ERROR` | Network error or a 5xx answer. |
 
 JSON answers are compared value by value, so key order and formatting do not matter. Other content is compared by its
@@ -179,7 +180,8 @@ A request has `method` (default `GET`), `url` or `path`, and optional `name`, `h
 - It tests the object identifiers present in the captured requests. Capture as the user who owns interesting data.
 - Sessions captured in a HAR file expire. Run soon after recording; the session check tells you when one has ended.
 - A request that needs a fresh one-time token (for example an anti-forgery token in the body) will fail for everyone.
-- Very short answers such as `{"ok":true}` look the same for everybody; the report marks them for a manual check.
+- An answer without data looks the same for everybody. It is marked `EMPTY` and not counted as a finding: give
+  the owner some data (an order, a document) and run again.
 
 ## Tests
 

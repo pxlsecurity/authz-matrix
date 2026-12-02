@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlsplit
 
-from .compare import shared_values, similarity
+from .compare import holds_no_data, shared_values, similarity
 from .httpc import Client
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -20,6 +20,7 @@ PARTIAL = "PARTIAL"      # got part of the owner's data: needs a human look
 DIFFERENT = "DIFFERENT"  # 2xx with other content (often the caller's own data)
 DENIED = "DENIED"        # refused, as it should be
 ALLOWED = "ALLOWED"      # same data, and the configuration says this identity may have it
+EMPTY = "EMPTY"          # same answer, but the owner's answer holds no data, so it proves nothing
 ERROR = "ERROR"          # network error or 5xx
 OWNER = "OWNER"          # the baseline answer
 
@@ -216,8 +217,9 @@ def run(cfg, client=None, allow_writes=False, only=None, progress=None, keep=Non
                 keep(row, ident, resp)
             verdict, score, note = classify(baseline, resp, cfg, ident in allow, floor)
             proof = shared_values(baseline.text, resp.text) if verdict in (SAME, PARTIAL) else []
-            if verdict == SAME and len(baseline.body) < 40:
-                note = (note + "; " if note else "") + "very short answer: confirm by hand"
+            if verdict in (SAME, PARTIAL) and holds_no_data(baseline.text):
+                verdict, proof = EMPTY, []
+                note = "same answer, but the owner's answer holds no data (an empty list or a bare status)"
             row.cells.append(Cell(ident, verdict, resp.status, len(resp.body), score, note, proof))
         if progress:
             progress(index, len(cfg["requests"]), row)

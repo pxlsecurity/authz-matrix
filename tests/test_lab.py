@@ -284,5 +284,14 @@ class BurpImport(unittest.TestCase):
         self.assertEqual(len(json.load(open(out))), 2)
 
 
+
+class EmptyAnswers(unittest.TestCase):
+    def test_answers_without_data_are_not_findings(self):
+        from authz_matrix.compare import holds_no_data
+        for text in ('{"status":"success","data":[]}', '{"user":{}}', '{"ok":true}', "[]", "OK", '{"count":0}'):
+            self.assertTrue(holds_no_data(text), text)
+        for text in ('{"id":7,"owner":"alice"}', '[{"email":"a@b.example","id":1}]', "<html>" + "invoice 1001 " * 5):
+            self.assertFalse(holds_no_data(text), text)
+
 if __name__ == "__main__":
     unittest.main()
