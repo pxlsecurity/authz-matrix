@@ -402,8 +402,13 @@ class EmptyAnswers(unittest.TestCase):
         from authz_matrix.compare import holds_no_data
         for text in ('{"status":"success","data":[]}', '{"user":{}}', '{"ok":true}', "[]", "OK", '{"count":0}'):
             self.assertTrue(holds_no_data(text), text)
-        for text in ('{"id":7,"owner":"alice"}', '[{"email":"a@b.example","id":1}]', "<html>" + "invoice 1001 " * 5):
+        for text in ('{"id":7,"owner":"alice"}', '[{"email":"a@b.example","id":1}]', "<html>" + "invoice 1001 " * 5,
+                     # A single value is data (report, 19 Dec 2026).
+                     '{"iban":"DE89370400440532013000"}', '{"data":{"apiKey":"k_live_abc123"}}', '{"balance":1250}',
+                     '"DE89370400440532013000"', "DE89370400440532013000", '{"email":"a@b.example","status":"ok"}'):
             self.assertFalse(holds_no_data(text), text)
+        for text in ('{"error":null}', '{"status":"ok"}', "Unauthorized", "Not Found", ""):
+            self.assertTrue(holds_no_data(text), text)
 
 if __name__ == "__main__":
     unittest.main()

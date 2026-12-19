@@ -53,10 +53,24 @@ def shared_values(text_a, text_b, limit=5):
     return [f"{path} = {value[:60]}" for path, value in picked[:limit]]
 
 
+# Keys that describe the answer rather than hold a user's data.
+STATUS_KEYS = {"status", "ok", "success", "error", "errors", "message", "msg", "code", "count", "total", "page",
+               "pages", "limit", "offset", "size", "result", "state", "type", "version"}
+_GENERIC_TEXT = re.compile(r"^[A-Za-z][A-Za-z .!-]{0,30}$")
+
+
 def holds_no_data(text):
-    """True when an answer carries nothing that could belong to a user: an empty list, {"ok": true}, a bare status."""
+    """True when an answer carries nothing that could belong to a user: an empty list, {"ok": true}, a bare status.
+    A single real value, such as {"iban": "..."} or a bare token, is data (report, 19 Dec 2026)."""
     parsed = _as_json(text)
     if parsed is None:
-        return len(text.strip()) < 40
-    values = [v for _, v in _leaves(parsed) if v not in ("null", "true", "false")]
-    return len(values) <= 1
+        stripped = text.strip()
+        return not stripped or bool(_GENERIC_TEXT.match(stripped))
+    if not isinstance(parsed, (dict, list)):
+        return json.dumps(parsed) in ("null", "true", "false", '""')
+    for path, value in _leaves(parsed):
+        key = path.rsplit(".", 1)[-1].replace("[]", "").lower()
+        if value in ("null", "true", "false", '""') or key in STATUS_KEYS:
+            continue
+        return False
+    return True
