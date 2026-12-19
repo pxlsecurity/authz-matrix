@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from . import __version__
-from .compare import containment, holds_no_data, shared_values, similarity
+from .compare import owner_identifiers_in, containment, holds_no_data, shared_values, similarity
 from .httpc import Client
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -164,6 +164,12 @@ def _score(baseline, resp, cfg, allowed, floor):
         return (ALLOWED if allowed else SAME), best, note
     if best >= cfg["partial"]:
         return (ALLOWED if allowed else PARTIAL), best, note
+    # At least two of the owner's distinctive values verbatim in the answer is a leak however much of the caller's
+    # own data surrounds them (report, 19 Dec 2026).
+    found = owner_identifiers_in(baseline.text, resp.text, limit=0) if resp.text.strip() else []
+    if len(found) >= 2:
+        return (ALLOWED if allowed else PARTIAL), max(best, cfg["partial"]), \
+            f"contains {len(found)} of the owner's identifying values verbatim"
     return None
 
 

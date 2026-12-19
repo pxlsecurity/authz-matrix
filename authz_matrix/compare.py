@@ -108,6 +108,22 @@ def _data_words(text):
     return [w for w in _WORD.findall(text) if len(w) > 4 and any(c.isdigit() or c == "@" for c in w)]
 
 
+_IDENTIFIER = re.compile(r"(?=.*[0-9@]).{8,}")
+
+
+def owner_identifiers_in(text_a, text_b, limit=5):
+    """Distinctive owner values (8+ characters with a digit or @: IBANs, e-mails, account numbers, tokens) found
+    verbatim in B. Shares can be diluted in both directions, presence cannot (report, 19 Dec 2026)."""
+    json_a, json_b = _as_json(text_a), _as_json(text_b)
+    if json_a is not None and json_b is not None:
+        mine = {v.strip('"') for _, v in _data_leaves(json_a)}
+        theirs = {v.strip('"') for _, v in _leaves(json_b)}
+    else:
+        mine, theirs = set(_data_words(text_a)), set(_data_words(text_b))
+    found = sorted(v for v in mine & theirs if _IDENTIFIER.fullmatch(v))
+    return found[:limit] if limit else found
+
+
 def containment(text_a, text_b):
     """Return 0.0 .. 1.0: the share of A's data values that appear anywhere in B (report, 19 Dec 2026).
 

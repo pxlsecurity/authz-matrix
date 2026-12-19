@@ -774,3 +774,26 @@ class DoubleEncodedPayload(unittest.TestCase):
         owner = self.wrap(alice, "2026-12-19T10:00:00Z")
         self.assertGreaterEqual(containment(owner, self.wrap(alice, "2026-12-19T10:00:05Z")), 0.5)
         self.assertLess(containment(owner, self.wrap(bob, "2026-12-19T10:00:05Z")), 0.5)
+
+
+class OwnerRecordsMixedIntoOtherList(unittest.TestCase):
+    """Owner records inside the caller's own list are found by presence, not share (report, 19 Dec 2026)."""
+
+    def rec(self, i, who):
+        return {"id": 9000 + i, "owner": who, "iban": f"DE89370400440532{i:06d}", "email": f"{who}{i}@mail.example",
+                "type": "account", "currency": "EUR", "status": "active"}
+
+    def verdict(self, other):
+        from authz_matrix.httpc import Response
+        owner = [self.rec(i, "alice") for i in range(20)]
+        base = Response(200, {}, json.dumps(owner).encode(), "")
+        resp = Response(200, {}, json.dumps(other).encode(), "")
+        cfg = {"threshold": 0.9, "partial": 0.5, "denied_patterns": []}
+        return core.classify(base, resp, cfg, False, 0.9)[0]
+
+    def test_mixed_lists(self):
+        alice = [self.rec(i, "alice") for i in range(20)]
+        bob = [self.rec(i, "bob") for i in range(100, 120)]
+        self.assertEqual(self.verdict(alice[:1] + bob[:19]), core.PARTIAL)
+        self.assertEqual(self.verdict(alice[:3] + bob[:17]), core.PARTIAL)
+        self.assertEqual(self.verdict(bob), core.DIFFERENT)
