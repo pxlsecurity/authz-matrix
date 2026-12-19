@@ -14,6 +14,21 @@ SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 # Sign-in headers. One list, so the importers, the replay and the evidence redaction cannot drift apart.
 IDENTITY_HEADERS = ("authorization", "cookie", "x-api-key", "x-csrf-token", "x-xsrf-token", "x-auth-token")
 STRIP_HEADERS = set(IDENTITY_HEADERS) | {"host", "content-length", "connection", "accept-encoding"}
+# Any header whose name looks like a sign-in value is treated as one, not only the list above (report, 19 Dec
+# 2026: X-Session-Token, Api-Key, X-CSRFToken). Skipping a harmless header costs less than leaking a token.
+SIGN_IN_NAME = re.compile(r"auth|token|session|api[-_]?key|apikey|csrf|xsrf|secret|passw|cookie|credential|jwt|"
+                          r"signature|bearer", re.I)
+
+
+def is_sign_in_header(name):
+    name = str(name).lower()
+    return name in IDENTITY_HEADERS or bool(SIGN_IN_NAME.search(name))
+
+
+def strips(name, identity_names=()):
+    """Header names never copied from a captured request: sign-in values, configured identity headers, transport."""
+    name = str(name).lower()
+    return name in STRIP_HEADERS or is_sign_in_header(name) or name in identity_names
 LOGIN_HINT = re.compile(r"(login|signin|sign-in|sso|oauth|auth/realms|/authorize)", re.I)
 
 # Verdicts, from worst to harmless.
@@ -218,8 +233,8 @@ def write_intent(method, url, headers=None, body=None):
     return ""
 
 
-def _headers_for(request_headers, identity):
-    headers = {k: v for k, v in (request_headers or {}).items() if k.lower() not in STRIP_HEADERS}
+def _headers_for(request_headers, identity, identity_names=()):
+    headers = {k: v for k, v in (request_headers or {}).items() if not strips(k, identity_names)}
     headers.setdefault("User-Agent", "authz-matrix/" + __version__)
     headers.update(identity.headers)
     return headers
@@ -229,6 +244,7 @@ def run(cfg, client=None, allow_writes=False, only=None, progress=None, keep=Non
     """Replay every request. `keep(row, identity, response)` receives raw answers for evidence."""
     client = client or Client(rate=cfg["rate"], timeout=cfg["timeout"])
     identities = cfg["identities"]
+    identity_names = {str(h).lower() for ident in identities.values() for h in ident.headers}
     rows = []
     for index, spec in enumerate(cfg["requests"], 1):
         method = spec.get("method", "GET").upper()
@@ -253,7 +269,7 @@ def run(cfg, client=None, allow_writes=False, only=None, progress=None, keep=Non
             continue
         if isinstance(body, (dict, list)):
             body = json.dumps(body)
-        send = lambda ident: client.send(method, url, _headers_for(spec.get("headers"), identities[ident]), body)
+        send = lambda ident: client.send(method, url, _headers_for(spec.get("headers"), identities[ident], identity_names), body)
 
         baseline = send(owner)
         if keep:

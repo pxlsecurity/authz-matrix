@@ -6,7 +6,7 @@ import re
 import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
 
-from .core import IDENTITY_HEADERS, STRIP_HEADERS
+from .core import is_sign_in_header, strips
 
 STATIC = re.compile(r"\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|mp4|webm)$", re.I)
 
@@ -19,7 +19,7 @@ def _keep(url, scope, include_static):
 
 
 def _clean(headers):
-    return {k: v for k, v in headers.items() if k.lower() not in STRIP_HEADERS and not k.startswith(":")}
+    return {k: v for k, v in headers.items() if not strips(k) and not k.startswith(":")}
 
 
 def _dedupe(items):
@@ -82,7 +82,7 @@ def identity_from_har(path, scope=()):
         if not _keep(req["url"], scope, True):
             continue
         for header in req.get("headers", []):
-            if header["name"].lower() in IDENTITY_HEADERS and header["value"]:
+            if is_sign_in_header(header["name"]) and header["value"]:
                 found[header["name"].lower()] = (header["name"], header["value"])
     return {name: value for name, value in found.values()}
 

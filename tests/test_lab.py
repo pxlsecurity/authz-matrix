@@ -415,8 +415,11 @@ class SignInHeadersStayOutOfFiles(unittest.TestCase):
     def test_every_identity_header_is_stripped_and_redacted(self):
         names = core.IDENTITY_HEADERS
         self.assertTrue(set(names) <= core.STRIP_HEADERS)
-        for name in names + ("set-cookie",):
-            self.assertTrue(cli.SECRET_HEADERS.match(name) and cli.SECRET_HEADERS.match(name.title()), name)
+        for name in names + ("set-cookie", "X-Session-Token", "Api-Key", "X-CSRFToken", "X-Access-Token"):
+            self.assertTrue(cli._secret_header(name) and cli._secret_header(name.title()), name)
+            self.assertTrue(core.strips(name), name)
+        for name in ("Accept", "Content-Type", "X-Request-Id", "If-None-Match"):
+            self.assertFalse(core.strips(name) and name.lower() not in core.STRIP_HEADERS, name)
 
     def test_har_import_keeps_no_sign_in_values(self):
         headers = [{"name": n.title(), "value": "secret-" + n} for n in core.IDENTITY_HEADERS]
@@ -489,3 +492,57 @@ class WriteIntentBehindSafeMethods(unittest.TestCase):
         del cfg["identities"]["bob"]
         core.run(cfg, client=rec)
         self.assertEqual(len(rec.sent), 3 * 2)   # owner asked twice per safe read
+
+
+class CustomSignInHeaders(unittest.TestCase):
+    """Sign-in headers outside the fixed list, and configured identity headers (report, 19 Dec 2026)."""
+
+    def test_import_strips_and_extracts_them(self):
+        names = ["X-Session-Token", "Api-Key", "X-CSRFToken"]
+        headers = [{"name": n, "value": "secret-" + n} for n in names] + [{"name": "Accept", "value": "application/json"}]
+        har = {"log": {"entries": [{"request": {"method": "GET", "url": "https://app.example.test/api/me",
+                                                "headers": headers}, "response": {"status": 200}}]}}
+        path = os.path.join(tempfile.mkdtemp(), "a.har")
+        json.dump(har, open(path, "w"))
+        dumped = json.dumps(importers.from_har(path, "alice", scope=("app.example.test",)))
+        self.assertNotIn("secret-", dumped)
+        found = importers.identity_from_har(path, scope=("app.example.test",))
+        self.assertEqual(set(found), set(names))
+
+    def test_owner_header_is_not_sent_as_others(self):
+        sent = []
+
+        class Rec:
+            def send(self, method, url, headers, body):
+                from authz_matrix.httpc import Response
+                sent.append(headers)
+                return Response(200, {}, b"{}", "")
+
+        idents = {"alice": core.Identity("alice", {"X-Custom-Sign": "owner-value-123"}),
+                  "bob": core.Identity("bob", {"Authorization": "Bearer bob-value"}),
+                  "anon": core.Identity("anon", {}, True)}
+        cfg = {"identities": idents, "base_url": "https://app.example.test/", "scope": ["app.example.test"],
+               "default_owner": "alice", "threshold": 0.9, "partial": 0.6, "rate": 0, "timeout": 5,
+               "requests": [{"method": "GET", "path": "/api/me", "headers": {"X-Custom-Sign": "owner-value-123"}}]}
+        try:
+            core.run(cfg, client=Rec())
+        except Exception:
+            pass   # only the outgoing headers matter here
+        others = [h for h in sent if h.get("Authorization") == "Bearer bob-value" or not any(
+            k in h for k in ("X-Custom-Sign", "Authorization"))]
+        self.assertTrue(sent)
+        self.assertFalse(any(h.get("X-Custom-Sign") == "owner-value-123" and "Authorization" in h for h in sent))
+        self.assertEqual(sum(1 for h in sent if h.get("X-Custom-Sign") == "owner-value-123"), 2)   # owner twice only
+
+    def test_evidence_removes_rotated_and_configured_values(self):
+        from authz_matrix.httpc import Response
+        folder = tempfile.mkdtemp()
+        idents = {"alice": core.Identity("alice", {"X-Custom-Sign": "owner-value-123"})}
+        keep = cli._evidence_writer(folder, idents)
+        row = core.Row(name="me", method="GET", url="https://app.example.test/api/me", owner="alice")
+        keep(row, "alice", Response(200, {"X-Session-Token": "rotated-1", "Api-Key": "rotated-2",
+                                          "X-Custom-Sign": "rotated-3", "X-Echo": "owner-value-123"},
+                                    b'{"token": "owner-value-123"}', ""))
+        text = "".join(open(os.path.join(folder, f)).read() for f in os.listdir(folder))
+        for value in ("rotated-1", "rotated-2", "rotated-3", "owner-value-123"):
+            self.assertNotIn(value, text)

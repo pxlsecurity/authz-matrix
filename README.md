@@ -95,7 +95,8 @@ written: test1/config.json, test1/requests.json, test1/secrets.env (private)
 next: authz-matrix run test1/config.json --env-file test1/secrets.env -o test1/results
 ```
 
-`init` takes each user's sign-in headers (authorisation header, cookies, API key, anti-forgery header) from their
+`init` takes each user's sign-in headers (authorisation header, cookies, API keys, session and anti-forgery tokens:
+any header whose name looks like one) from their
 HAR file and puts them in `secrets.env`, readable only by you. The configuration and the request list contain no
 sign-in values, so you can keep them with your notes. An `anonymous` caller is added for you.
 

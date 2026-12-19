@@ -7,17 +7,28 @@ import re
 import sys
 
 from . import __version__
-from .core import IDENTITY_HEADERS, ConfigError, check_sessions, load_config, refused_everywhere, run, summarise
+from .core import ConfigError, is_sign_in_header, check_sessions, load_config, refused_everywhere, run, summarise
 from .httpc import Client
 from .importers import from_burp, from_har, guess_session_check, hosts_in_har, identity_from_har
 from .report import to_html, to_json, to_markdown
 from . import writes
 
-SECRET_HEADERS = re.compile(r"^(" + "|".join(map(re.escape, IDENTITY_HEADERS + ("set-cookie",))) + r")$", re.I)
+def _secret_header(name, identity_names=()):
+    return is_sign_in_header(name) or str(name).lower() in identity_names
 
 
-def _evidence_writer(folder):
+def _evidence_writer(folder, identities=None):
+    """Raw answers, with sign-in headers removed and every configured sign-in value blanked wherever it appears."""
     os.makedirs(folder, exist_ok=True)
+    identities = identities or {}
+    identity_names = {str(h).lower() for ident in identities.values() for h in ident.headers}
+    values = sorted({str(v) for ident in identities.values() for v in ident.headers.values() if len(str(v)) >= 6},
+                    key=len, reverse=True)
+
+    def scrub(text):
+        for value in values:
+            text = text.replace(value, "[removed]")
+        return text
 
     def keep(row, identity, resp):
         safe = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{row.name}__{identity}")[:150]
@@ -28,8 +39,8 @@ def _evidence_writer(folder):
                 return
             handle.write(f"HTTP {resp.status}\n")
             for name, value in resp.headers.items():
-                handle.write(f"{name}: {'[removed]' if SECRET_HEADERS.match(name) else value}\n")
-            handle.write("\n" + resp.text)
+                handle.write(f"{name}: {'[removed]' if _secret_header(name, identity_names) else scrub(value)}\n")
+            handle.write("\n" + scrub(resp.text))
     return keep
 
 
@@ -136,7 +147,7 @@ def cmd_run(args):
                   + ". Capture fresh sessions, or pass --skip-check to run anyway.", file=sys.stderr)
             return 2
     os.makedirs(args.out, exist_ok=True)
-    keep = _evidence_writer(os.path.join(args.out, "evidence")) if args.evidence else None
+    keep = _evidence_writer(os.path.join(args.out, "evidence"), cfg["identities"]) if args.evidence else None
     rows = run(cfg, client=client, allow_writes=args.allow_writes, only=args.only, progress=progress, keep=keep)
     if not args.skip_check:
         ended = check_sessions(cfg, client)
