@@ -759,3 +759,18 @@ class SubsetOfOwnersList(unittest.TestCase):
         from authz_matrix.compare import containment
         owner = json.dumps([self.record(i) for i in range(20)])
         self.assertLess(containment(owner, json.dumps([self.record(99, "bob")])), 0.5)
+
+
+class DoubleEncodedPayload(unittest.TestCase):
+    """JSON inside a JSON string is compared value by value (report, 19 Dec 2026)."""
+
+    def wrap(self, record, call):
+        return json.dumps({"encoding": "json", "payload": json.dumps(dict(record, generated_at=call, accessed_by=call))})
+
+    def test_owner_record_in_encoded_payload_is_found(self):
+        from authz_matrix.compare import containment
+        alice = {"id": 7001, "name": "Alice Example", "iban": "DE89370400440532013000", "email": "alice@mail.example"}
+        bob = {"id": 7002, "name": "Bob Example", "iban": "DE02120300000000202051", "email": "bob@mail.example"}
+        owner = self.wrap(alice, "2026-12-19T10:00:00Z")
+        self.assertGreaterEqual(containment(owner, self.wrap(alice, "2026-12-19T10:00:05Z")), 0.5)
+        self.assertLess(containment(owner, self.wrap(bob, "2026-12-19T10:00:05Z")), 0.5)

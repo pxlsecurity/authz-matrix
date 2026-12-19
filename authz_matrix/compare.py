@@ -6,13 +6,24 @@ import re
 _WORD = re.compile(r"[A-Za-z0-9_@.\-]{2,}")
 
 
-def _leaves(node, path=""):
+def _leaves(node, path="", depth=0):
     if isinstance(node, dict):
         for key, value in node.items():
-            yield from _leaves(value, f"{path}.{key}")
+            yield from _leaves(value, f"{path}.{key}", depth)
     elif isinstance(node, list):
         for value in node:
-            yield from _leaves(value, f"{path}[]")
+            yield from _leaves(value, f"{path}[]", depth)
+    elif isinstance(node, str) and depth < 3 and node.strip()[:1] in ("{", "["):
+        # JSON inside a JSON string ({"payload": "{...}"}) is opened up, so its values are compared one by one
+        # instead of as one opaque string (report, 19 Dec 2026). Depth-capped.
+        try:
+            inner = json.loads(node)
+        except ValueError:
+            inner = None
+        if isinstance(inner, (dict, list)):
+            yield from _leaves(inner, f"{path}<json>", depth + 1)
+        else:
+            yield (path, json.dumps(node, sort_keys=True))
     else:
         yield (path, json.dumps(node, sort_keys=True))
 
