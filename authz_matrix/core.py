@@ -175,15 +175,16 @@ def classify(baseline, resp, cfg, allowed, floor):
 
 
 OVERRIDE_HEADERS = ("x-http-method-override", "x-http-method", "x-method-override", "x-original-method")
-# Word boundaries, not a list of neighbours: GraphQL ignores commas and the BOM like whitespace (spec 2.1).
+# Fail safe, no parsing (reports, 19 Dec 2026): stripping comments or strings could be fooled by line-terminator
+# spellings, so the word anywhere in the document counts. A read that mentions "mutation" is skipped too.
 GRAPHQL_WRITE = re.compile(r"(?<![A-Za-z0-9_])(mutation|subscription)(?![A-Za-z0-9_])", re.I)
+# Parameters that mark a GraphQL request even when no document is visible (persisted / stored operations).
+GRAPHQL_MARKERS = {"operationname", "variables", "extensions", "documentid", "document_id", "doc_id", "docid",
+                   "queryid", "query_id", "persistedqueryid", "persisted_query_id"}
 
 
 def _graphql_writes(document):
-    if not isinstance(document, str):
-        return False
-    document = re.sub(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|#[^\n]*', " ", document)
-    return bool(GRAPHQL_WRITE.search(document))
+    return isinstance(document, str) and bool(GRAPHQL_WRITE.search(document))
 
 
 def _override_header(name):
@@ -217,19 +218,19 @@ def write_intent(method, url, headers=None, body=None):
     for item in items:
         params += [(str(k), v if isinstance(v, str) else json.dumps(v)) for k, v in item.items()]
     documents = [body] if isinstance(body, str) and parsed is None else []
-    persisted = False
+    graphql = "graphql" in urlsplit(url).path.lower()
     for key, value in params:
         key = key.lower()
         if key == "_method" and str(value).strip().upper() not in SAFE_METHODS:
             return f"{method} with _method={str(value).strip()[:20]}"
         if key == "query":
             documents.append(value)
-        if key == "extensions" and "persistedquery" in str(value).lower():
-            persisted = True
+        if key in GRAPHQL_MARKERS:
+            graphql = True
     if any(_graphql_writes(d) for d in documents):
         return f"{method} carrying a GraphQL mutation"
-    if persisted and not any(isinstance(d, str) and d.strip() for d in documents):
-        return f"{method} with a GraphQL persisted query (operation not visible)"
+    if graphql and not any(isinstance(d, str) and d.strip() for d in documents):
+        return f"{method} with a GraphQL operation that is not visible (stored or persisted)"
     return ""
 
 

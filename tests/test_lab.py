@@ -469,6 +469,14 @@ class WriteIntentBehindSafeMethods(unittest.TestCase):
             {"method": "GET", "path": "/items/1?a=1;_method=DELETE"},
             {"method": "GET", "path": "/items/1", "body": '{"_method": "DELETE"}'},
             {"method": "GET", "path": '/graphql?operationName=DeleteUser&extensions={"persistedQuery":{"version":1,"sha256Hash":"ab"}}'},
+            # Second follow-up (19 Dec 2026): CR-terminated comment, documentId / doc_id.
+            {"method": "GET", "path": "/graphql?query=%23%20c%0Dmutation%7BdeleteUser(id%3A1)%7Bid%7D%7D"},
+            {"method": "GET", "path": "/graphql?query=%23%20c%E2%80%A8mutation%7BdeleteUser(id%3A1)%7Bid%7D%7D"},
+            {"method": "GET", "path": "/graphql?documentId=abc123&operationName=DeleteUser"},
+            {"method": "GET", "path": "/graphql?doc_id=abc123&operationName=DeleteUser"},
+            {"method": "GET", "path": "/graphql", "body": '{"documentId":"abc123","operationName":"DeleteUser","variables":{"id":1}}'},
+            {"method": "GET", "path": "/api", "body": '{"doc_id":"abc123","variables":{"id":1}}'},
+            {"method": "GET", "path": "/gql?queryId=abc123"},
         ]
         for spec in writes:
             self.assertTrue(core.write_intent(spec["method"], "https://app.example.test" + spec["path"],
@@ -482,7 +490,6 @@ class WriteIntentBehindSafeMethods(unittest.TestCase):
         reads = [
             {"method": "GET", "path": "/items/1", "headers": {"X-HTTP-Method-Override": "GET"}},
             {"method": "GET", "path": '/graphql?query={ user(id:1) { name mutationCount } }'},
-            {"method": "GET", "path": "/graphql", "body": {"query": 'query Q { note(text: "mutation {") }'}},
         ]
         for spec in reads:
             self.assertEqual(core.write_intent(spec["method"], "https://app.example.test" + spec["path"],
@@ -491,7 +498,7 @@ class WriteIntentBehindSafeMethods(unittest.TestCase):
         cfg = self.cfg(reads)
         del cfg["identities"]["bob"]
         core.run(cfg, client=rec)
-        self.assertEqual(len(rec.sent), 3 * 2)   # owner asked twice per safe read
+        self.assertEqual(len(rec.sent), 2 * 2)   # owner asked twice per safe read
 
 
 class CustomSignInHeaders(unittest.TestCase):
@@ -546,3 +553,12 @@ class CustomSignInHeaders(unittest.TestCase):
         text = "".join(open(os.path.join(folder, f)).read() for f in os.listdir(folder))
         for value in ("rotated-1", "rotated-2", "rotated-3", "owner-value-123"):
             self.assertNotIn(value, text)
+
+
+class GraphQLFailSafe(unittest.TestCase):
+    def test_word_anywhere_counts_and_hidden_operations_are_writes(self):
+        url = "https://app.example.test/graphql"
+        self.assertTrue(core.write_intent("GET", url + "?query=" + "%7Bnote(text%3A%22mutation%22)%7D"))
+        self.assertTrue(core.write_intent("GET", url + "?operationName=Q"))
+        self.assertEqual(core.write_intent("GET", url + "?query=%7Bme%7Bid%7D%7D&operationName=Me"), "")
+        self.assertEqual(core.write_intent("GET", "https://app.example.test/api/items?hash=1"), "")

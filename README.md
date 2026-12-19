@@ -7,7 +7,8 @@ user A's invoice, a customer of one company can list the staff of another, or an
 `authz-matrix` checks for exactly that, across a whole request list, and produces a matrix you can read in a minute.
 
 - **No dependencies.** Python 3.8 or newer, standard library only.
-- **Read-only by default.** Only `GET`, `HEAD` and `OPTIONS` are replayed unless you pass `--allow-writes`, and not even those when they carry a method override (`X-HTTP-Method-Override` and similar, `_method=`) or a GraphQL mutation.
+- **Read-only by default.** Only `GET`, `HEAD` and `OPTIONS` are replayed unless you pass `--allow-writes`, and not even those when they carry a method override (`X-HTTP-Method-Override` and similar, `_method=`), a GraphQL
+  mutation (the word anywhere in the document counts), or a GraphQL operation the tool cannot see (stored or persisted).
 - **A separate sweep for writes.** `authz-matrix writes` sends every write endpoint with an empty body and shows
   who is refused before the server looks at the input. [More below](#write-permission-sweep).
 - **Scope is enforced.** A request to a host that is not in `scope` is never sent.
