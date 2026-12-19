@@ -51,6 +51,10 @@ class Identity:
     name: str
     headers: dict = field(default_factory=dict)
     anonymous: bool = False
+    # Where the sign-in headers were captured: (scheme, host, port) tuples. Empty for hand-written identities.
+    origins: list = field(default_factory=list)
+    # Send the sign-in headers to any scheme and port in scope (the operator chose this explicitly).
+    allow_insecure: bool = False
 
 
 @dataclass
@@ -107,7 +111,14 @@ def load_config(path, need_requests=True):
     identities = {}
     for name, spec in cfg["identities"].items():
         headers = {k: _expand(v) for k, v in (spec.get("headers") or {}).items()}
-        identities[name] = Identity(name=name, headers=headers, anonymous=not headers)
+        origins = []
+        for text in spec.get("origins") or []:
+            value = origin(str(text))
+            if value[0] not in DEFAULT_PORTS or not value[1]:
+                raise ConfigError(f"identity '{name}': origin '{text}' must look like https://host:port")
+            origins.append(value)
+        identities[name] = Identity(name=name, headers=headers, anonymous=not headers, origins=origins,
+                                    allow_insecure=spec.get("allow_insecure") is True)
     requests = cfg.get("requests")
     if isinstance(requests, str):
         requests = load_json(os.path.join(base_dir, requests))
@@ -115,10 +126,13 @@ def load_config(path, need_requests=True):
         requests = []
     elif not isinstance(requests, list) or not requests:
         raise ConfigError("'requests' must be a list of requests or the name of a JSON file holding one")
-    scope = [s.lower() for s in cfg.get("scope", [])]
+    scope = [str(s).lower() for s in cfg.get("scope", [])]
     if not scope:
-        raise ConfigError("'scope' is required: list the host[:port] values you are authorised to test")
-    return {
+        raise ConfigError("'scope' is required: list the host, host:port or scheme://host[:port] values you are "
+                          "authorised to test")
+    for entry in scope:
+        parse_scope_entry(entry)
+    result = {
         "base_url": cfg.get("base_url", ""),
         "scope": scope,
         "rate": float(cfg.get("rate", 2.0)),
@@ -131,14 +145,94 @@ def load_config(path, need_requests=True):
         "warnings": [],
         "identities": identities,
         "requests": requests,
+        "allow_http_identities": cfg.get("allow_http_identities") is True,
     }
+    result["plaintext_identities"] = not _uses_https(result)
+    return result
+
+
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def origin(url):
+    """(scheme, host, effective port) of an address. Default ports are filled in, so https://h and https://h:443 agree."""
+    parts = urlsplit(url)
+    scheme = (parts.scheme or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return scheme, (parts.hostname or "").lower(), port if port is not None else DEFAULT_PORTS.get(scheme)
+
+
+def origin_text(value):
+    scheme, host, port = value
+    host = f"[{host}]" if ":" in host else host
+    return f"{scheme}://{host}:{port}"
+
+
+def parse_scope_entry(entry):
+    """'host', 'host:port' or 'scheme://host[:port]' as (scheme or None, host, port or None).
+    A scheme without a port pins that scheme's default port."""
+    text = str(entry).strip().lower()
+    has_scheme = "://" in text
+    if has_scheme and not re.match(r"^https?://", text):
+        raise ConfigError(f"scope entry '{entry}': only http:// and https:// are supported")
+    parts = urlsplit(text if has_scheme else "//" + text)
+    try:
+        port = parts.port
+    except ValueError:
+        raise ConfigError(f"scope entry '{entry}' has an invalid port")
+    if not parts.hostname or parts.path not in ("", "/") or parts.query or parts.username:
+        raise ConfigError(f"scope entry '{entry}' must be host, host:port or scheme://host[:port]")
+    scheme = parts.scheme if has_scheme else None
+    if scheme and port is None:
+        port = DEFAULT_PORTS[scheme]
+    return scheme, parts.hostname, port
 
 
 def in_scope(url, scope):
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    netloc = parts.netloc.lower()
-    return host in scope or netloc in scope
+    """True when the address matches a scope entry on host, and on scheme and port where the entry names them."""
+    scheme, host, port = origin(url)
+    if scheme not in DEFAULT_PORTS or not host:
+        return False
+    for entry in scope:
+        try:
+            want_scheme, want_host, want_port = parse_scope_entry(entry)
+        except ConfigError:
+            continue
+        if want_host == host and want_scheme in (None, scheme) and want_port in (None, port):
+            return True
+    return False
+
+
+def _uses_https(cfg):
+    """True when any configured address uses https: then plain http is not a lab and gets no sign-in headers."""
+    addresses = [cfg.get("base_url") or ""] + [str(s) for s in cfg.get("scope", [])]
+    addresses += [str(r.get("url") or "") for r in cfg.get("requests") or [] if isinstance(r, dict)]
+    addresses.append(str((cfg.get("session_check") or {}).get("url") or ""))
+    return any(a.strip().lower().startswith("https://") for a in addresses)
+
+
+def identity_refusal(identity, url, cfg):
+    """Why this identity's sign-in headers must not go to this address, or "".
+    Headers captured over https never go over plain http or to another port (report: musehunt15). Without a recorded
+    origin (a hand-written identity), plain http is allowed only when nothing in the configuration uses https."""
+    if identity.anonymous or not identity.headers or identity.allow_insecure or cfg.get("allow_http_identities"):
+        return ""
+    scheme, host, port = origin(url)
+    if identity.origins:
+        if (scheme, port) in {(s, p) for s, _, p in identity.origins}:
+            return ""
+        where = ", ".join(sorted({origin_text(o) for o in identity.origins}))
+        return (f"the sign-in headers of '{identity.name}' were captured on {where}, not on {scheme}://{host}:{port}; "
+                "set \"allow_insecure\": true on the identity to send them anyway")
+    if scheme == "https":
+        return ""
+    if cfg.get("plaintext_identities", not _uses_https(cfg)):
+        return ""
+    return (f"'{identity.name}' would send its sign-in headers over plain http to {host}:{port} while the configuration "
+            "uses https; set \"allow_http_identities\": true to allow it")
 
 
 def _looks_denied(resp, patterns):
@@ -273,14 +367,22 @@ def identity_header_names(identities):
     return {str(h).lower() for ident in identities.values() for h in ident.headers}
 
 
-def _headers_for(request_headers, identity, identities):
+def _headers_for(request_headers, identity, identities, url, cfg):
     """Captured headers minus anything that signs in, plus this identity's own sign-in headers.
-    `identities` is required on purpose: every configured identity's header names are stripped (report, 19 Dec 2026)."""
+    `identities` is required on purpose: every configured identity's header names are stripped (report, 19 Dec 2026).
+    The sign-in headers are left off when identity_refusal() objects to the address (report: musehunt15); callers
+    check first and skip such requests, this is the last line."""
     names = identity_header_names(identities)
     headers = {k: v for k, v in (request_headers or {}).items() if not strips(k, names)}
     headers.setdefault("User-Agent", "authz-matrix/" + __version__)
-    headers.update(identity.headers)
+    if not identity_refusal(identity, url, cfg):
+        headers.update(identity.headers)
     return headers
+
+
+def refusals(identities, url, cfg, names=None):
+    """Reasons why some identities' sign-in headers may not go to this address."""
+    return [r for r in (identity_refusal(identities[n], url, cfg) for n in (names or identities)) if r]
 
 
 def run(cfg, client=None, allow_writes=False, only=None, progress=None, keep=None):
@@ -304,6 +406,10 @@ def run(cfg, client=None, allow_writes=False, only=None, progress=None, keep=Non
         if owner not in identities:
             row.note = f"owner '{owner}' is not a configured identity"
             continue
+        blocked = refusals(identities, url, cfg)
+        if blocked:
+            row.note = "not sent: " + "; ".join(blocked)
+            continue
         body = spec.get("body")
         writes = write_intent(method, url, spec.get("headers"), body)
         if writes and not allow_writes:
@@ -311,7 +417,7 @@ def run(cfg, client=None, allow_writes=False, only=None, progress=None, keep=Non
             continue
         if isinstance(body, (dict, list)):
             body = json.dumps(body)
-        send = lambda ident: client.send(method, url, _headers_for(spec.get("headers"), identities[ident], identities), body)
+        send = lambda ident: client.send(method, url, _headers_for(spec.get("headers"), identities[ident], identities, url, cfg), body)
 
         baseline = send(owner)
         if keep:
@@ -361,7 +467,11 @@ def check_sessions(cfg, client):
     for identity in cfg["identities"].values():
         if identity.anonymous:
             continue
-        resp = client.send("GET", url, _headers_for(spec.get("headers"), identity, cfg["identities"]))
+        refused = identity_refusal(identity, url, cfg)
+        if refused:
+            failed.append(f"{identity.name} (session check not sent: {refused})")
+            continue
+        resp = client.send("GET", url, _headers_for(spec.get("headers"), identity, cfg["identities"], url, cfg))
         ok = not resp.error and 200 <= resp.status < 300 and (expect is None or expect.search(resp.text))
         if not ok:
             failed.append(f"{identity.name} ({resp.error or 'HTTP ' + str(resp.status)})")

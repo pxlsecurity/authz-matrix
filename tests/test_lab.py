@@ -797,3 +797,107 @@ class OwnerRecordsMixedIntoOtherList(unittest.TestCase):
         self.assertEqual(self.verdict(alice[:1] + bob[:19]), core.PARTIAL)
         self.assertEqual(self.verdict(alice[:3] + bob[:17]), core.PARTIAL)
         self.assertEqual(self.verdict(bob), core.DIFFERENT)
+
+
+class SchemeAndPortScope(unittest.TestCase):
+    """Sign-in headers captured over https stay on that scheme and port; scope can pin both (report: musehunt15)."""
+
+    def setUp(self):
+        from authz_matrix.httpc import Response
+        self.sent = []
+
+        class Rec:
+            def send(inner, method, url, headers, body=None):
+                self.sent.append((url, dict(headers)))
+                return Response(200, {}, b'{"id": 1, "email": "alice@example.test"}', "")
+        self.client = Rec()
+
+    def capture(self, urls):
+        headers = [{"name": "Cookie", "value": "session=alice-secret-1"}, {"name": "Accept", "value": "*/*"}]
+        har = {"log": {"entries": [{"request": {"method": "GET", "url": u, "headers": headers}} for u in urls]}}
+        path = os.path.join(tempfile.mkdtemp(), "alice.har")
+        json.dump(har, open(path, "w"))
+        return path
+
+    def signed(self, url):
+        return [h for u, h in self.sent if u == url and ("Cookie" in h or "Authorization" in h)]
+
+    def test_https_identity_is_not_sent_to_plain_http_or_another_port(self):
+        port = 18765
+        planted = f"http://127.0.0.1:{port}/api/me"
+        path = self.capture(["https://127.0.0.1/api/me", "https://127.0.0.1/api/items/1", planted])
+        work = tempfile.mkdtemp()
+        base = ["init", "--har", f"alice={path}", "--scope", "127.0.0.1", "--no-anonymous"]
+        self.assertEqual(cli.main(base + ["-o", os.path.join(work, "a")]), 0)
+        config = json.load(open(os.path.join(work, "a", "config.json")))
+        self.assertEqual(config["identities"]["alice"]["origins"], ["https://127.0.0.1:443"])
+        self.assertNotIn("alice-secret", json.dumps(config))
+        urls = [r["url"] for r in json.load(open(os.path.join(work, "a", "requests.json")))]
+        self.assertNotIn(planted, urls)                                       # dropped by default
+        self.assertEqual(cli.main(base + ["-o", os.path.join(work, "b"), "--keep-other-origins"]), 0)
+        folder = os.path.join(work, "b")
+        self.assertIn(planted, [r["url"] for r in json.load(open(os.path.join(folder, "requests.json")))])
+        cli.load_env_file(os.path.join(folder, "secrets.env"))
+        cfg = core.load_config(os.path.join(folder, "config.json"))
+        cfg["identities"]["bob"] = core.Identity("bob", {"Authorization": "Bearer bob-1"},
+                                                 origins=[("https", "127.0.0.1", 443)])
+        cfg["requests"].append({"url": f"https://127.0.0.1:{port}/api/me", "owner": "alice"})
+        rows = {r.url: r for r in core.run(cfg, client=self.client)}
+        self.assertFalse(self.signed(planted))
+        self.assertFalse(any(u.startswith("http://") or f":{port}" in u for u, _ in self.sent))
+        self.assertIn("not sent", rows[planted].note)
+        self.assertIn("not sent", rows[f"https://127.0.0.1:{port}/api/me"].note)
+        self.assertTrue(self.signed("https://127.0.0.1/api/me"))
+        self.assertFalse(core.check_sessions(dict(cfg, session_check={"url": "https://127.0.0.1/api/me"}), self.client))
+        failed = core.check_sessions(dict(cfg, session_check={"url": planted}), self.client)
+        self.assertEqual(len(failed), 2)
+        self.assertFalse(self.signed(planted))
+        # The last line: the header builder itself leaves the headers off.
+        headers = core._headers_for({}, cfg["identities"]["alice"], cfg["identities"], planted, cfg)
+        self.assertNotIn("Cookie", headers)
+        # The operator can allow it explicitly.
+        cfg["identities"]["alice"].allow_insecure = True
+        self.assertIn("Cookie", core._headers_for({}, cfg["identities"]["alice"], cfg["identities"], planted, cfg))
+
+    def test_import_har_drops_other_origins(self):
+        planted = "http://app.example.test:8080/api/me"
+        path = self.capture(["https://app.example.test/api/me", planted])
+        out = os.path.join(tempfile.mkdtemp(), "r.json")
+        cli.main(["import-har", path, "--owner", "alice", "--scope", "app.example.test", "-o", out])
+        self.assertEqual([r["url"] for r in json.load(open(out))], ["https://app.example.test/api/me"])
+        cli.main(["import-har", path, "--owner", "alice", "--scope", "app.example.test", "-o", out,
+                  "--keep-other-origins"])
+        self.assertEqual(len(json.load(open(out))), 2)
+
+    def test_hand_written_identity_stays_off_plain_http_when_the_site_uses_https(self):
+        idents = {"alice": core.Identity("alice", {"Authorization": "Bearer alice-1"}),
+                  "anon": core.Identity("anon", {}, True)}
+        cfg = {"identities": idents, "base_url": "https://app.example.test", "scope": ["app.example.test"],
+               "default_owner": "alice", "threshold": 0.9, "partial": 0.6, "denied_patterns": [],
+               "requests": [{"path": "/api/me"}, {"url": "http://app.example.test:8080/api/me"}]}
+        rows = core.run(cfg, client=self.client)
+        self.assertTrue(self.signed("https://app.example.test/api/me"))
+        self.assertFalse(self.signed("http://app.example.test:8080/api/me"))
+        self.assertIn("plain http", rows[1].note)
+        self.assertTrue(core.run(dict(cfg, allow_http_identities=True), client=self.client)[1].cells)
+
+    def test_scope_entries_with_scheme_and_port(self):
+        url = "https://app.example.com/api/me"
+        for entry in ("app.example.com:443", "https://app.example.com", "https://app.example.com:443",
+                      "APP.example.com", "https://app.example.com/"):
+            self.assertTrue(core.in_scope(url, [entry.lower()]), entry)
+        self.assertTrue(core.in_scope("https://app.example.com:443/x", ["https://app.example.com"]))
+        self.assertFalse(core.in_scope("http://app.example.com/api/me", ["https://app.example.com"]))
+        self.assertFalse(core.in_scope("http://app.example.com:8080/api/me", ["app.example.com:443"]))
+        self.assertFalse(core.in_scope("https://app.example.com:8443/api/me", ["https://app.example.com"]))
+        self.assertTrue(core.in_scope("http://app.example.com/api/me", ["app.example.com:80"]))
+        self.assertTrue(core.in_scope("http://app.example.com:8080/api/me", ["app.example.com"]))   # bare host
+        self.assertFalse(core.in_scope("https://evil.example.com/", ["app.example.com"]))
+        self.assertTrue(core.in_scope("http://[::1]:8080/", ["[::1]:8080"]))
+        with self.assertRaises(core.ConfigError):
+            core.parse_scope_entry("ftp://app.example.com")
+        path = self.capture([url, "http://app.example.com/api/me"])
+        items = importers.from_har(path, "alice", ["app.example.com:443"])
+        self.assertEqual([i["url"] for i in items], [url])
+        headers, origins = importers.identity_from_har(path, ["https://app.example.com"], with_origins=True)
+        self.assertEqual((list(headers), origins), (["Cookie"], [("https", "app.example.com", 443)]))

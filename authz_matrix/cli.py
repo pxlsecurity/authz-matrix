@@ -9,7 +9,9 @@ import sys
 from . import __version__
 from .core import ConfigError, identity_header_names, is_sign_in_header, check_sessions, load_config, refused_everywhere, run, summarise
 from .httpc import Client
-from .importers import from_burp, from_har, guess_session_check, hosts_in_har, identity_from_har
+from .importers import (burp_sign_in_origins, describe_dropped, from_burp, from_har, guess_session_check, hosts_in_har,
+                        identity_from_har, split_by_origin)
+from .core import origin_text
 from .report import to_html, to_json, to_markdown
 from . import writes
 
@@ -76,9 +78,9 @@ def cmd_init(args):
     requests = from_har(pairs[0][1], owner, scope)
     if not requests:
         raise ConfigError(f"no requests to {', '.join(scope)} in {pairs[0][1]}: check --scope")
-    identities, secrets, empty = {}, [], []
+    identities, secrets, empty, dropped = {}, [], [], []
     for name, path in pairs:
-        headers = identity_from_har(path, scope)
+        headers, origins = identity_from_har(path, scope, with_origins=True)
         if not headers:
             empty.append(name)
         entry = {}
@@ -87,6 +89,21 @@ def cmd_init(args):
             secrets.append(f"{variable}={value}")
             entry[header] = "${" + variable + "}"
         identities[name] = {"headers": entry}
+        if origins:
+            # Addresses only, no values: the replay keeps these headers on the scheme and port they came from.
+            identities[name]["origins"] = [origin_text(o) for o in origins]
+            kept, other = split_by_origin(requests, origins)
+            if other:
+                print(f"warning: '{name}': " + describe_dropped(other, origins), file=sys.stderr)
+                if not args.keep_other_origins:
+                    requests = kept
+                    dropped += other
+    if dropped:
+        print(f"warning: {len(dropped)} request(s) left out of requests.json so sign-in headers captured over https "
+              "are not replayed over plain http or to another port. --keep-other-origins keeps them (they are still "
+              "not sent unless the identity has \"allow_insecure\": true)", file=sys.stderr)
+    if not requests:
+        raise ConfigError("every request uses another scheme or port than the sign-in headers: check --scope")
     if not args.no_anonymous:
         identities["anonymous"] = {"headers": {}}
     config = {"scope": scope, "rate": 2, "default_owner": owner, "identities": identities, "requests": "requests.json"}
@@ -224,6 +241,19 @@ def cmd_import(args):
     scope = [s.lower() for s in (args.scope or [])]
     loader = from_har if args.command == "import-har" else from_burp
     items = loader(args.file, args.owner, scope, args.include_static)
+    if args.command == "import-har":
+        origins = identity_from_har(args.file, scope, with_origins=True)[1]
+    else:
+        origins = burp_sign_in_origins(args.file, scope)
+    kept, other = split_by_origin(items, origins)
+    if other:
+        print("warning: " + describe_dropped(other, origins), file=sys.stderr)
+        if args.keep_other_origins:
+            print("warning: kept them (--keep-other-origins): do not give these requests sign-in headers captured "
+                  "over https", file=sys.stderr)
+        else:
+            items = kept
+            print(f"warning: left out {len(other)} request(s); --keep-other-origins keeps them", file=sys.stderr)
     text = json.dumps(items, indent=2)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as handle:
@@ -283,7 +313,11 @@ def main(argv=None):
     p_init.add_argument("--har", action="append", required=True, metavar="NAME=FILE", help="a user and the HAR file of "
                         "their session, for example alice=alice.har. Repeat for each user. The first one is the "
                         "data owner: its requests are the ones replayed")
-    p_init.add_argument("--scope", action="append", help="host to test (default: the busiest host in the first HAR file)")
+    p_init.add_argument("--scope", action="append", help="host, host:port or scheme://host[:port] to test (default: "
+                        "the busiest host in the first HAR file)")
+    p_init.add_argument("--keep-other-origins", action="store_true", help="keep requests on another scheme or port "
+                        "than the sign-in headers were captured on (plain http, other ports); by default they are "
+                        "left out when the headers came over https")
     p_init.add_argument("--no-anonymous", action="store_true", help="do not add a caller without sign-in")
     p_init.add_argument("--force", action="store_true", help="replace existing files")
     p_init.add_argument("-o", "--out", default="authz-test", help="folder for the configuration (default: authz-test)")
@@ -293,7 +327,10 @@ def main(argv=None):
         p_imp = sub.add_parser(name, help=f"build a request list from a {text}")
         p_imp.add_argument("file")
         p_imp.add_argument("--owner", required=True, help="identity whose session produced the capture")
-        p_imp.add_argument("--scope", action="append", help="keep only this host (repeatable)")
+        p_imp.add_argument("--scope", action="append", help="keep only this host, host:port or scheme://host[:port] "
+                           "(repeatable)")
+        p_imp.add_argument("--keep-other-origins", action="store_true", help="keep requests on another scheme or "
+                           "port than the capture's sign-in headers (left out by default when those came over https)")
         p_imp.add_argument("--include-static", action="store_true", help="keep scripts, styles and images too")
         p_imp.add_argument("-o", "--output", help="write to this file instead of the screen")
         p_imp.set_defaults(func=cmd_import)

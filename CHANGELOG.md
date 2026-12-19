@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Sign-in headers stay on the scheme and port they were captured on (reported by musehunt15). `init` records the
+  origin of each user's sign-in headers (address only, no value); the replay, the session check and the write sweep
+  do not send them over plain http or to another port, and `init`, `import-har` and `import-burp` leave such
+  requests out with a warning (`--keep-other-origins` keeps them). Hand-written identities without an origin get no
+  sign-in headers over plain http when the configuration uses https anywhere; `allow_http_identities` and the
+  per-identity `allow_insecure` allow it explicitly.
+- Scope entries can be `host`, `host:port` or `scheme://host[:port]`, with default ports filled in, so
+  `app.example.com:443` and `https://app.example.com` now match `https://app.example.com/...`.
+
 ## 1.1.0
 
 - New command `writes`: a write-permission sweep. Every write endpoint (POST, PUT, PATCH, DELETE) is sent with an

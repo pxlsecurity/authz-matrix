@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from . import __version__
-from .core import ConfigError, _headers_for, _looks_denied, in_scope, load_json
+from .core import ConfigError, _headers_for, _looks_denied, in_scope, load_json, refusals
 
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 REFUSED, REACHED, ACCEPTED, UNCLEAR, ERROR = "REFUSED", "REACHED", "ACCEPTED", "UNCLEAR", "ERROR"
@@ -126,6 +126,8 @@ def plan(cfg, endpoints_file=None, include=None, skip=None, only=None, base_path
         wanted = any(p.search(target.name) for p in include)
         if not parts.netloc or not in_scope(url, cfg["scope"]):
             target.skip = "out of scope"
+        elif refusals(cfg["identities"], url, cfg):
+            target.skip = "not sent: " + "; ".join(refusals(cfg["identities"], url, cfg))
         elif only and not any(token in target.name for token in only):
             target.skip = "not selected"
         elif any(p.search(target.name) for p in skip):
@@ -161,7 +163,7 @@ def sweep(cfg, client, targets, identities=None, progress=None):
     todo = [t for t in targets if not t.skip]
     for index, target in enumerate(todo, 1):
         for name in names:
-            headers = _headers_for(target.headers, cfg["identities"][name], cfg["identities"])
+            headers = _headers_for(target.headers, cfg["identities"][name], cfg["identities"], target.url, cfg)
             headers["Content-Type"] = "application/x-www-form-urlencoded" if target.form else "application/json"
             resp = client.send(target.method, target.url, headers, "" if target.form else "{}")
             target.cells[name] = (classify(resp, cfg), resp.status, _snippet(resp))

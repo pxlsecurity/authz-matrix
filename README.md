@@ -11,7 +11,11 @@ user A's invoice, a customer of one company can list the staff of another, or an
   mutation (the word anywhere in the document counts), or a GraphQL operation the tool cannot see (stored or persisted).
 - **A separate sweep for writes.** `authz-matrix writes` sends every write endpoint with an empty body and shows
   who is refused before the server looks at the input. [More below](#write-permission-sweep).
-- **Scope is enforced.** A request to a host that is not in `scope` is never sent.
+- **Scope is enforced.** A request to a host that is not in `scope` is never sent. Scope entries can pin the scheme
+  and port (`https://app.example.com`, `app.example.com:443`).
+- **Sign-in headers stay where they were captured.** `init` records the scheme and port (never the value) each
+  user's sign-in headers came from. They are not sent over plain http or to another port, and requests that would
+  need that are left out of `requests.json` (`--keep-other-origins` keeps them).
 - **Polite.** Rate limited (two requests per second unless you change it), no redirects followed.
 
 ![The matrix: one row per request, one column per user, red where a user received someone else's data](docs/report.png)
@@ -215,8 +219,9 @@ act. `ACCEPTED` cells show where that may have happened.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `scope` | required | Hosts (`host` or `host:port`) you may test. Anything else is skipped. |
-| `identities` | required | Name → `headers`. An identity without headers counts as anonymous. |
+| `scope` | required | What you may test: `host`, `host:port` or `scheme://host[:port]`. A bare `host` matches any scheme and port; a scheme without a port means its default port, so `https://host` and `host:443` both match `https://host/...`. Anything else is skipped. |
+| `identities` | required | Name → `headers`, optional `origins` and `allow_insecure`. An identity without headers counts as anonymous. `origins` (written by `init`, for example `["https://app.example.com:443"]`) lists where the headers were captured: they are sent only to that scheme and port. `allow_insecure: true` lifts this for one identity. |
+| `allow_http_identities` | `false` | Without `origins`, sign-in headers go over plain http only when no address in the configuration uses https (a lab). Set this to send them over http anyway. |
 | `requests` | required | A list, or the name of a JSON file with the list. |
 | `base_url` | empty | Prefix for requests that use `path` and not `url`. |
 | `default_owner` | none | Owner for requests without their own `owner`. |
