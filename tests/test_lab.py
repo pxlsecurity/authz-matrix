@@ -740,3 +740,22 @@ class DeniedStatusWithOwnerData(unittest.TestCase):
         cells = self.run_with(302, {"location": "/login"}, body=b"")
         self.assertEqual(cells["anon"].verdict, core.DENIED)
         self.assertEqual(cells["anon"].proof, [])
+
+
+class SubsetOfOwnersList(unittest.TestCase):
+    """A verbatim subset of the owner's list is the owner's data (report, 19 Dec 2026)."""
+
+    def record(self, i, who="alice"):
+        return {"id": 5000 + i, "owner": who, "iban": f"DE8937040044053201{i:04d}", "email": f"{who}{i}@mail.example",
+                "type": "account", "currency": "EUR", "status": "active"}
+
+    def test_subset_scores_as_owner_data(self):
+        from authz_matrix.compare import containment
+        owner = json.dumps([self.record(i) for i in range(20)])
+        for k in (1, 3):
+            self.assertGreaterEqual(containment(owner, json.dumps([self.record(i) for i in range(k)])), 0.99)
+
+    def test_own_record_is_not(self):
+        from authz_matrix.compare import containment
+        owner = json.dumps([self.record(i) for i in range(20)])
+        self.assertLess(containment(owner, json.dumps([self.record(99, "bob")])), 0.5)

@@ -108,8 +108,13 @@ def containment(text_a, text_b):
         mine = {v for _, v in _data_leaves(json_a)}
         if not mine:
             return 0.0
-        theirs = {v for _, v in _leaves(json_b)}
-        return len(mine & theirs) / float(len(mine))
+        forward = len(mine & {v for _, v in _leaves(json_b)}) / float(len(mine))
+        # The other direction too (report, 19 Dec 2026): a verbatim subset of the owner's list is all owner data even
+        # though it is a small share of her answer. At least two data values, so one shared word is not a leak.
+        theirs = {v for _, v in _data_leaves(json_b)}
+        all_mine = {v for _, v in _leaves(json_a)}
+        backward = len(theirs & all_mine) / float(len(theirs)) if len(theirs) >= 2 else 0.0
+        return max(forward, backward)
     mine, theirs = set(_data_words(text_a)), set(_data_words(text_b))
     # Pages built from one template share asset names and other identifiers, so for non-JSON bodies only the
     # "much larger answer that includes mine" shape counts; equal-sized pages are left to similarity().
