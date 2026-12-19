@@ -44,12 +44,14 @@ def similarity(text_a, text_b):
 
 
 def shared_values(text_a, text_b, limit=5):
-    """A few data values present in both bodies, as short proof for the report."""
+    """A few of A's data values that also appear in B, as short proof for the report. Values are matched wherever they
+    sit, so the owner's record inside someone else's list still counts."""
     json_a, json_b = _as_json(text_a), _as_json(text_b)
     if json_a is None or json_b is None:
-        return []
-    common = set(_leaves(json_a)) & set(_leaves(json_b))
-    picked = sorted((p.lstrip("."), v) for p, v in common if len(v) > 4 and v not in ("null", "true", "false"))
+        theirs = set(_data_words(text_b))
+        return sorted({w for w in _data_words(text_a) if w in theirs})[:limit]
+    theirs = {v for _, v in _leaves(json_b)}
+    picked = sorted({(p.lstrip("."), v) for p, v in _data_leaves(json_a) if v in theirs})
     return [f"{path} = {value[:60]}" for path, value in picked[:limit]]
 
 
@@ -69,8 +71,48 @@ def holds_no_data(text):
     if not isinstance(parsed, (dict, list)):
         return json.dumps(parsed) in ("null", "true", "false", '""')
     for path, value in _leaves(parsed):
-        key = path.rsplit(".", 1)[-1].replace("[]", "").lower()
+        key = _key_of(path)
         if value in ("null", "true", "false", '""') or key in STATUS_KEYS:
             continue
         return False
     return True
+
+
+def _key_of(path):
+    return path.rsplit(".", 1)[-1].replace("[]", "").lower()
+
+
+def _data_leaves(parsed):
+    """(path, value) leaves that hold a user's data: no status-like keys, no null/true/false/"", nothing tiny."""
+    for path, value in _leaves(parsed):
+        if value in ("null", "true", "false", '""') or _key_of(path) in STATUS_KEYS:
+            continue
+        if len(value.strip('"')) <= 4:  # "EUR", "en", 12, 4711: too generic to prove anything on their own
+            continue
+        yield path, value
+
+
+def _data_words(text):
+    """Identifier-like words of a non-JSON body (they carry a digit or an @): e-mails, IBANs, ids, phone numbers."""
+    return [w for w in _WORD.findall(text) if len(w) > 4 and any(c.isdigit() or c == "@" for c in w)]
+
+
+def containment(text_a, text_b):
+    """Return 0.0 .. 1.0: the share of A's data values that appear anywhere in B (report, 19 Dec 2026).
+
+    Similarity is symmetric, so the owner's single record inside a list of twenty records scores low. Containment asks
+    the other question: is the owner's data in there? Values are compared, not paths, because the same record can sit
+    at another place in the other answer (`.iban` against `.data[].iban`)."""
+    json_a, json_b = _as_json(text_a), _as_json(text_b)
+    if json_a is not None and json_b is not None:
+        mine = {v for _, v in _data_leaves(json_a)}
+        if not mine:
+            return 0.0
+        theirs = {v for _, v in _leaves(json_b)}
+        return len(mine & theirs) / float(len(mine))
+    mine, theirs = set(_data_words(text_a)), set(_data_words(text_b))
+    # Pages built from one template share asset names and other identifiers, so for non-JSON bodies only the
+    # "much larger answer that includes mine" shape counts; equal-sized pages are left to similarity().
+    if not mine or len(theirs) < 2 * len(mine):
+        return 0.0
+    return len(mine & theirs) / float(len(mine))

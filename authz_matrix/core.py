@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from . import __version__
-from .compare import holds_no_data, shared_values, similarity
+from .compare import containment, holds_no_data, shared_values, similarity
 from .httpc import Client
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -153,16 +153,25 @@ def _looks_denied(resp, patterns):
     return None
 
 
+def _score(baseline, resp, cfg, allowed, floor):
+    """(verdict, score, note) when the answer matches the owner's or contains the owner's data; None otherwise.
+    Containment catches the owner's record inside a longer list, which similarity alone scores as different."""
+    score = similarity(baseline.text, resp.text)
+    held = containment(baseline.text, resp.text) if resp.text.strip() else 0.0
+    note = f"contains {held:.0%} of the owner's data values" if held > score else ""
+    best = max(score, held)
+    if best >= floor:
+        return (ALLOWED if allowed else SAME), best, note
+    if best >= cfg["partial"]:
+        return (ALLOWED if allowed else PARTIAL), best, note
+    return None
+
+
 def _owner_data_in(baseline, resp, cfg, allowed, floor):
-    """(verdict, score) when an answer carries the owner's data whatever its status; None otherwise."""
+    """(verdict, score, note) when an answer carries the owner's data whatever its status; None otherwise."""
     if holds_no_data(baseline.text) or not resp.text.strip():
         return None
-    score = similarity(baseline.text, resp.text)
-    if score >= floor:
-        return (ALLOWED if allowed else SAME), score
-    if score >= cfg["partial"]:
-        return (ALLOWED if allowed else PARTIAL), score
-    return None
+    return _score(baseline, resp, cfg, allowed, floor)
 
 
 def classify(baseline, resp, cfg, allowed, floor):
@@ -181,18 +190,17 @@ def classify(baseline, resp, cfg, allowed, floor):
         # owner's record is a leak (report, 19 Dec 2026).
         leaked = _owner_data_in(baseline, resp, cfg, allowed, floor)
         if leaked:
-            verdict, score = leaked
+            verdict, score, extra = leaked
             what = reason or f"redirect to {resp.headers.get('location', '')[:80]}"
-            return verdict, score, f"{what} but the body carries the owner's data"
+            note = f"{what} but the body carries the owner's data"
+            return verdict, score, f"{note} ({extra})" if extra else note
         if reason:
             return DENIED, 0.0, reason
         return DIFFERENT, 0.0, f"redirect to {resp.headers.get('location', '')[:80]}"
-    score = similarity(baseline.text, resp.text)
-    if score >= floor:
-        return (ALLOWED if allowed else SAME), score, ""
-    if score >= cfg["partial"]:
-        return (ALLOWED if allowed else PARTIAL), score, ""
-    return DIFFERENT, score, ""
+    matched = _score(baseline, resp, cfg, allowed, floor)
+    if matched:
+        return matched
+    return DIFFERENT, similarity(baseline.text, resp.text), ""
 
 
 OVERRIDE_HEADERS = ("x-http-method-override", "x-http-method", "x-method-override", "x-original-method")

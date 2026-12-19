@@ -410,6 +410,71 @@ class EmptyAnswers(unittest.TestCase):
         for text in ('{"error":null}', '{"status":"ok"}', "Unauthorized", "Not Found", ""):
             self.assertTrue(holds_no_data(text), text)
 
+
+class OwnerRecordInsideAList(unittest.TestCase):
+    """The owner's one record inside an unfiltered list of twenty is a leak, however low the similarity (report,
+    19 Dec 2026). Reported by musehunt15."""
+
+    OWNER = {"id": 4711, "type": "account", "currency": "EUR", "status": "active", "owner": "alice",
+             "iban": "DE89370400440532013000", "email": "alice@example.test", "balance": "1520.75"}
+
+    @staticmethod
+    def record(n):
+        return {"id": 5000 + n, "type": "account", "currency": "EUR", "status": "active", "owner": f"user{n:02d}",
+                "iban": f"DE0012345678901234{n:04d}", "email": f"user{n:02d}@example.test", "balance": f"{n}00.10"}
+
+    def run_with(self, answers):
+        from authz_matrix.httpc import Response
+
+        class Rec:
+            def send(inner, method, url, hdrs, body_=None):
+                who = {"Bearer alice": "alice", "Bearer bob": "bob"}.get(hdrs.get("Authorization"), "anon")
+                status, body = answers[who]
+                return Response(status, {}, json.dumps(body).encode(), "")
+        cfg = {"identities": {"alice": core.Identity("alice", {"Authorization": "Bearer alice"}),
+                              "bob": core.Identity("bob", {"Authorization": "Bearer bob"}),
+                              "anon": core.Identity("anon", {}, True)},
+               "base_url": "https://app.example.test/", "scope": ["app.example.test"], "rate": 0, "timeout": 5,
+               "requests": [{"method": "GET", "path": "/api/accounts"}], "default_owner": "alice",
+               "threshold": 0.9, "partial": 0.5, "denied_patterns": []}
+        row = core.run(cfg, client=Rec())[0]
+        return {c.identity: c for c in row.cells}
+
+    def everyone(self):
+        rows = [self.record(n) for n in range(19)]
+        rows.insert(7, dict(self.OWNER))
+        return rows
+
+    def test_owner_record_in_unfiltered_list_is_found(self):
+        listing = self.everyone()
+        self.assertLess(compare.similarity(json.dumps([self.OWNER]), json.dumps(listing)), 0.2)
+        cells = self.run_with({"alice": (200, [self.OWNER]), "bob": (200, listing), "anon": (200, {"data": listing})})
+        for name in ("bob", "anon"):
+            self.assertIn(cells[name].verdict, (core.SAME, core.PARTIAL), (name, cells[name].note))
+            self.assertTrue(any("DE89370400440532013000" in p for p in cells[name].proof), cells[name].proof)
+        self.assertEqual(cells["bob"].verdict, core.SAME)
+
+    def test_own_record_only_stays_different(self):
+        mine = self.record(3)
+        cells = self.run_with({"alice": (200, [self.OWNER]), "bob": (200, [mine]), "anon": (200, {"data": [mine]})})
+        for name in ("bob", "anon"):
+            self.assertEqual(cells[name].verdict, core.DIFFERENT, (name, cells[name].note))
+            self.assertEqual(cells[name].proof, [])
+
+    def test_owner_record_alone_is_same(self):
+        cells = self.run_with({"alice": (200, [self.OWNER]), "bob": (200, [self.OWNER]), "anon": (200, self.OWNER)})
+        self.assertEqual(cells["bob"].verdict, core.SAME)
+        self.assertEqual(cells["anon"].verdict, core.SAME)
+
+    def test_denied_status_with_owner_record_in_list(self):
+        cells = self.run_with({"alice": (200, [self.OWNER]), "bob": (403, {"error": "forbidden", "data": self.everyone()}),
+                               "anon": (403, {"error": "forbidden"})})
+        self.assertEqual(cells["bob"].verdict, core.SAME, cells["bob"].note)
+        self.assertIn("owner's data", cells["bob"].note)
+        self.assertTrue(cells["bob"].proof)
+        self.assertEqual(cells["anon"].verdict, core.DENIED)
+
+
 if __name__ == "__main__":
     unittest.main()
 
