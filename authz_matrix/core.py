@@ -4,7 +4,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from . import __version__
 from .compare import holds_no_data, shared_values, similarity
@@ -159,6 +159,48 @@ def classify(baseline, resp, cfg, allowed, floor):
     return DIFFERENT, score, ""
 
 
+OVERRIDE_HEADERS = ("x-http-method-override", "x-http-method", "x-method-override", "x-original-method")
+GRAPHQL_WRITE = re.compile(r"(?:^|[\s{}])(mutation|subscription)(?=[\s{(@]|$)", re.I)
+
+
+def _graphql_writes(document):
+    if not isinstance(document, str):
+        return False
+    document = re.sub(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|#[^\n]*', " ", document)
+    return bool(GRAPHQL_WRITE.search(document))
+
+
+def write_intent(method, url, headers=None, body=None):
+    """Why a request can change data, or "". Looks past the literal method: overrides and GraphQL mutations."""
+    if method not in SAFE_METHODS:
+        return method
+    for key, value in (headers or {}).items():
+        if key.lower() in OVERRIDE_HEADERS and str(value).strip().upper() not in SAFE_METHODS:
+            return f"{method} with {key}: {str(value).strip()[:20]}"
+    params = parse_qsl(urlsplit(url).query, keep_blank_values=True)
+    if isinstance(body, str) and "=" in body and not body.lstrip().startswith(("{", "[")):
+        params += parse_qsl(body, keep_blank_values=True)
+    for key, value in params:
+        if key.lower() == "_method" and value.strip().upper() not in SAFE_METHODS:
+            return f"{method} with _method={value.strip()[:20]}"
+        if key.lower() == "query" and _graphql_writes(value):
+            return f"{method} carrying a GraphQL mutation"
+    documents = []
+    parsed = body
+    if isinstance(body, str):
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            parsed = None
+            documents.append(body)
+    for item in parsed if isinstance(parsed, list) else [parsed]:
+        if isinstance(item, dict):
+            documents.append(item.get("query"))
+    if any(_graphql_writes(d) for d in documents):
+        return f"{method} carrying a GraphQL mutation"
+    return ""
+
+
 def _headers_for(request_headers, identity):
     headers = {k: v for k, v in (request_headers or {}).items() if k.lower() not in STRIP_HEADERS}
     headers.setdefault("User-Agent", "authz-matrix/" + __version__)
@@ -187,10 +229,11 @@ def run(cfg, client=None, allow_writes=False, only=None, progress=None, keep=Non
         if owner not in identities:
             row.note = f"owner '{owner}' is not a configured identity"
             continue
-        if method not in SAFE_METHODS and not allow_writes:
-            row.note = f"{method} skipped: run with --allow-writes to replay requests that can change data"
-            continue
         body = spec.get("body")
+        writes = write_intent(method, url, spec.get("headers"), body)
+        if writes and not allow_writes:
+            row.note = f"{writes} skipped: run with --allow-writes to replay requests that can change data"
+            continue
         if isinstance(body, (dict, list)):
             body = json.dumps(body)
         send = lambda ident: client.send(method, url, _headers_for(spec.get("headers"), identities[ident]), body)
@@ -204,7 +247,7 @@ def run(cfg, client=None, allow_writes=False, only=None, progress=None, keep=Non
             continue
         # Ask the owner twice on safe methods: pages that change by themselves lower the bar for "same".
         floor = cfg["threshold"]
-        if method in SAFE_METHODS and 200 <= baseline.status < 300:
+        if not writes and 200 <= baseline.status < 300:
             again = send(owner)
             if not again.error and again.status == baseline.status:
                 stable = similarity(baseline.text, again.text)

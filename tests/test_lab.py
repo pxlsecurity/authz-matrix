@@ -430,3 +430,53 @@ class SignInHeadersStayOutOfFiles(unittest.TestCase):
         self.assertIn("application/json", dumped)
         found = importers.identity_from_har(path, scope=("app.example.test",))
         self.assertEqual(set(k.lower() for k in found), set(core.IDENTITY_HEADERS))
+
+
+class WriteIntentBehindSafeMethods(unittest.TestCase):
+    """Overrides and GraphQL mutations on GET/HEAD are writes (report, 19 Dec 2026)."""
+
+    class Recorder:
+        def __init__(self):
+            self.sent = []
+
+        def send(self, method, url, headers, body):
+            self.sent.append((method, url))
+            from authz_matrix.httpc import Response
+            return Response(200, {}, b'{"id": 1, "name": "x"}', "")
+
+    def cfg(self, requests):
+        return {"identities": {"alice": core.Identity("alice", {}), "bob": core.Identity("bob", {})},
+                "requests": requests, "base_url": "https://app.example.test/", "scope": ["app.example.test"],
+                "default_owner": "alice", "threshold": 0.9, "partial": 0.6, "rate": 0, "timeout": 5}
+
+    def test_write_markers_are_skipped_without_allow_writes(self):
+        writes = [
+            {"method": "GET", "path": "/a", "headers": {"X-HTTP-Method-Override": "DELETE"}},
+            {"method": "HEAD", "path": "/b", "headers": {"x-method-override": "put"}},
+            {"method": "GET", "path": "/c?_method=DELETE"},
+            {"method": "GET", "path": "/graphql?query=mutation{deleteUser(id:1){id}}"},
+            {"method": "GET", "path": "/graphql", "body": {"query": "mutation { deleteUser(id:1) { id } }"}},
+            {"method": "GET", "path": "/graphql", "body": '[{"query": "subscription S { x }"}]'},
+        ]
+        for spec in writes:
+            self.assertTrue(core.write_intent(spec["method"], "https://app.example.test" + spec["path"],
+                                              spec.get("headers"), spec.get("body")), spec)
+        rec = self.Recorder()
+        rows = core.run(self.cfg(writes), client=rec)
+        self.assertEqual(rec.sent, [])
+        self.assertTrue(all("--allow-writes" in r.note for r in rows))
+
+    def test_reads_still_run(self):
+        reads = [
+            {"method": "GET", "path": "/items/1", "headers": {"X-HTTP-Method-Override": "GET"}},
+            {"method": "GET", "path": '/graphql?query={ user(id:1) { name mutationCount } }'},
+            {"method": "GET", "path": "/graphql", "body": {"query": 'query Q { note(text: "mutation {") }'}},
+        ]
+        for spec in reads:
+            self.assertEqual(core.write_intent(spec["method"], "https://app.example.test" + spec["path"],
+                                               spec.get("headers"), spec.get("body")), "", spec)
+        rec = self.Recorder()
+        cfg = self.cfg(reads)
+        del cfg["identities"]["bob"]
+        core.run(cfg, client=rec)
+        self.assertEqual(len(rec.sent), 3 * 2)   # owner asked twice per safe read
