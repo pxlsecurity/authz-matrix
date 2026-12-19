@@ -475,6 +475,30 @@ class OwnerRecordInsideAList(unittest.TestCase):
         self.assertEqual(cells["anon"].verdict, core.DENIED)
 
 
+class RateLimitAcrossThreads(unittest.TestCase):
+    """Concurrent callers must not share a send slot (report, 19 Dec 2026). Reported by musehunt15."""
+
+    def test_threads_are_spaced(self):
+        import time
+        client = Client(rate=10)  # 0.1 s between sends
+        stamps, lock = [], threading.Lock()
+
+        def call():
+            client._wait()
+            with lock:
+                stamps.append(time.monotonic())
+        started = time.monotonic()
+        threads = [threading.Thread(target=call) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertGreaterEqual(time.monotonic() - started, 0.65)
+        stamps.sort()
+        gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+        self.assertGreaterEqual(min(gaps), 0.08, gaps)
+
+
 if __name__ == "__main__":
     unittest.main()
 
