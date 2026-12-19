@@ -407,3 +407,26 @@ class EmptyAnswers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SignInHeadersStayOutOfFiles(unittest.TestCase):
+    """Every sign-in header is stripped from imported requests and redacted in evidence (report, 19 Dec 2026)."""
+
+    def test_every_identity_header_is_stripped_and_redacted(self):
+        names = core.IDENTITY_HEADERS
+        self.assertTrue(set(names) <= core.STRIP_HEADERS)
+        for name in names + ("set-cookie",):
+            self.assertTrue(cli.SECRET_HEADERS.match(name) and cli.SECRET_HEADERS.match(name.title()), name)
+
+    def test_har_import_keeps_no_sign_in_values(self):
+        headers = [{"name": n.title(), "value": "secret-" + n} for n in core.IDENTITY_HEADERS]
+        headers.append({"name": "Accept", "value": "application/json"})
+        har = {"log": {"entries": [{"request": {"method": "GET", "url": "https://app.example.test/api/items/1",
+                                                "headers": headers}, "response": {"status": 200}}]}}
+        path = os.path.join(tempfile.mkdtemp(), "a.har")
+        json.dump(har, open(path, "w"))
+        dumped = json.dumps(importers.from_har(path, "alice", scope=("app.example.test",)))
+        self.assertNotIn("secret-", dumped)
+        self.assertIn("application/json", dumped)
+        found = importers.identity_from_har(path, scope=("app.example.test",))
+        self.assertEqual(set(k.lower() for k in found), set(core.IDENTITY_HEADERS))

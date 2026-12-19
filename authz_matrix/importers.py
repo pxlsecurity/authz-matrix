@@ -6,7 +6,7 @@ import re
 import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
 
-from .core import STRIP_HEADERS
+from .core import IDENTITY_HEADERS, STRIP_HEADERS
 
 STATIC = re.compile(r"\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|mp4|webm)$", re.I)
 
@@ -69,7 +69,6 @@ def from_burp(path, owner, scope=(), include_static=False):
     return _dedupe(items)
 
 
-IDENTITY_HEADERS = ("authorization", "cookie", "x-api-key", "x-csrf-token", "x-xsrf-token", "x-auth-token")
 SESSION_PATH = re.compile(r"/(me|profile|whoami|session|account|userinfo|current[-_]?user|users/current)/?$", re.I)
 
 

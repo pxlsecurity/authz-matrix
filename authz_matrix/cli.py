@@ -7,13 +7,13 @@ import re
 import sys
 
 from . import __version__
-from .core import ConfigError, check_sessions, load_config, refused_everywhere, run, summarise
+from .core import IDENTITY_HEADERS, ConfigError, check_sessions, load_config, refused_everywhere, run, summarise
 from .httpc import Client
 from .importers import from_burp, from_har, guess_session_check, hosts_in_har, identity_from_har
 from .report import to_html, to_json, to_markdown
 from . import writes
 
-SECRET_HEADERS = re.compile(r"^(authorization|cookie|set-cookie|x-api-key|x-csrf-token|x-xsrf-token)$", re.I)
+SECRET_HEADERS = re.compile(r"^(" + "|".join(map(re.escape, IDENTITY_HEADERS + ("set-cookie",))) + r")$", re.I)
 
 
 def _evidence_writer(folder):

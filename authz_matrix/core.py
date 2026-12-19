@@ -11,8 +11,9 @@ from .compare import holds_no_data, shared_values, similarity
 from .httpc import Client
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
-STRIP_HEADERS = {"authorization", "cookie", "x-csrf-token", "x-xsrf-token", "x-api-key", "host", "content-length",
-                 "connection", "accept-encoding"}
+# Sign-in headers. One list, so the importers, the replay and the evidence redaction cannot drift apart.
+IDENTITY_HEADERS = ("authorization", "cookie", "x-api-key", "x-csrf-token", "x-xsrf-token", "x-auth-token")
+STRIP_HEADERS = set(IDENTITY_HEADERS) | {"host", "content-length", "connection", "accept-encoding"}
 LOGIN_HINT = re.compile(r"(login|signin|sign-in|sso|oauth|auth/realms|/authorize)", re.I)
 
 # Verdicts, from worst to harmless.
