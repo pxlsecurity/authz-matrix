@@ -7,7 +7,7 @@ import re
 import sys
 
 from . import __version__
-from .core import ConfigError, is_sign_in_header, check_sessions, load_config, refused_everywhere, run, summarise
+from .core import ConfigError, identity_header_names, is_sign_in_header, check_sessions, load_config, refused_everywhere, run, summarise
 from .httpc import Client
 from .importers import from_burp, from_har, guess_session_check, hosts_in_har, identity_from_har
 from .report import to_html, to_json, to_markdown
@@ -21,7 +21,7 @@ def _evidence_writer(folder, identities=None):
     """Raw answers, with sign-in headers removed and every configured sign-in value blanked wherever it appears."""
     os.makedirs(folder, exist_ok=True)
     identities = identities or {}
-    identity_names = {str(h).lower() for ident in identities.values() for h in ident.headers}
+    identity_names = identity_header_names(identities)
     values = sorted({str(v) for ident in identities.values() for v in ident.headers.values() if len(str(v)) >= 6},
                     key=len, reverse=True)
 

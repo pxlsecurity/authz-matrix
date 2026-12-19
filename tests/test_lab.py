@@ -567,3 +567,45 @@ class GraphQLFailSafe(unittest.TestCase):
         self.assertTrue(core.write_intent("GET", url + "?operationName=Q"))
         self.assertEqual(core.write_intent("GET", url + "?query=%7Bme%7Bid%7D%7D&operationName=Me"), "")
         self.assertEqual(core.write_intent("GET", "https://app.example.test/api/items?hash=1"), "")
+
+
+class ConfiguredHeaderEverywhere(unittest.TestCase):
+    """The configured-header strip reaches the writes sweep and the session check too (report, 19 Dec 2026)."""
+
+    def setUp(self):
+        from authz_matrix.httpc import Response
+        self.sent = []
+
+        class Rec:
+            def send(inner, method, url, headers, body=None):
+                self.sent.append(dict(headers))
+                return Response(200, {}, b'{"id": 1}', "")
+        self.client = Rec()
+        self.cfg = {"identities": {"alice": core.Identity("alice", {"X-Identity": "alice-key-123"}),
+                                   "bob": core.Identity("bob", {"Authorization": "Bearer bob"}),
+                                   "anon": core.Identity("anon", {}, True)},
+                    "base_url": "https://app.example.test/", "scope": ["app.example.test"], "rate": 0, "timeout": 5,
+                    "requests": [], "default_owner": "alice", "threshold": 0.9, "partial": 0.6, "denied_patterns": []}
+
+    def leaked(self):
+        return [h for h in self.sent if h.get("X-Identity") == "alice-key-123" and "Authorization" in h
+                or h.get("X-Identity") == "alice-key-123" and len([k for k in h if k != "User-Agent"]) == 1]
+
+    def test_writes_sweep(self):
+        target = writes.Target(method="POST", url="https://app.example.test/api/invoices", name="invoices",
+                               original="POST /api/invoices", headers={"X-Identity": "alice-key-123"})
+        try:
+            writes.sweep(self.cfg, self.client, [target])
+        except Exception:
+            pass
+        self.assertEqual(len(self.sent), 3)
+        others = [h for h in self.sent if h.get("Authorization") == "Bearer bob" or "X-Identity" not in h and "Authorization" not in h]
+        self.assertEqual(len(others), 2)
+        self.assertFalse(any(h.get("X-Identity") == "alice-key-123" for h in others))
+
+    def test_session_check(self):
+        self.cfg["session_check"] = {"path": "/api/me", "headers": {"X-Identity": "alice-key-123"}}
+        core.check_sessions(self.cfg, self.client)
+        bob = [h for h in self.sent if h.get("Authorization") == "Bearer bob"]
+        self.assertEqual(len(bob), 1)
+        self.assertNotIn("X-Identity", bob[0])

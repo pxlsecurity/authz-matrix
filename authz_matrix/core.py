@@ -234,8 +234,15 @@ def write_intent(method, url, headers=None, body=None):
     return ""
 
 
-def _headers_for(request_headers, identity, identity_names=()):
-    headers = {k: v for k, v in (request_headers or {}).items() if not strips(k, identity_names)}
+def identity_header_names(identities):
+    return {str(h).lower() for ident in identities.values() for h in ident.headers}
+
+
+def _headers_for(request_headers, identity, identities):
+    """Captured headers minus anything that signs in, plus this identity's own sign-in headers.
+    `identities` is required on purpose: every configured identity's header names are stripped (report, 19 Dec 2026)."""
+    names = identity_header_names(identities)
+    headers = {k: v for k, v in (request_headers or {}).items() if not strips(k, names)}
     headers.setdefault("User-Agent", "authz-matrix/" + __version__)
     headers.update(identity.headers)
     return headers
@@ -245,7 +252,6 @@ def run(cfg, client=None, allow_writes=False, only=None, progress=None, keep=Non
     """Replay every request. `keep(row, identity, response)` receives raw answers for evidence."""
     client = client or Client(rate=cfg["rate"], timeout=cfg["timeout"])
     identities = cfg["identities"]
-    identity_names = {str(h).lower() for ident in identities.values() for h in ident.headers}
     rows = []
     for index, spec in enumerate(cfg["requests"], 1):
         method = spec.get("method", "GET").upper()
@@ -270,7 +276,7 @@ def run(cfg, client=None, allow_writes=False, only=None, progress=None, keep=Non
             continue
         if isinstance(body, (dict, list)):
             body = json.dumps(body)
-        send = lambda ident: client.send(method, url, _headers_for(spec.get("headers"), identities[ident], identity_names), body)
+        send = lambda ident: client.send(method, url, _headers_for(spec.get("headers"), identities[ident], identities), body)
 
         baseline = send(owner)
         if keep:
@@ -320,7 +326,7 @@ def check_sessions(cfg, client):
     for identity in cfg["identities"].values():
         if identity.anonymous:
             continue
-        resp = client.send("GET", url, _headers_for(spec.get("headers"), identity))
+        resp = client.send("GET", url, _headers_for(spec.get("headers"), identity, cfg["identities"]))
         ok = not resp.error and 200 <= resp.status < 300 and (expect is None or expect.search(resp.text))
         if not ok:
             failed.append(f"{identity.name} ({resp.error or 'HTTP ' + str(resp.status)})")

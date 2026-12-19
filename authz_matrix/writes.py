@@ -161,7 +161,7 @@ def sweep(cfg, client, targets, identities=None, progress=None):
     todo = [t for t in targets if not t.skip]
     for index, target in enumerate(todo, 1):
         for name in names:
-            headers = _headers_for(target.headers, cfg["identities"][name])
+            headers = _headers_for(target.headers, cfg["identities"][name], cfg["identities"])
             headers["Content-Type"] = "application/x-www-form-urlencoded" if target.form else "application/json"
             resp = client.send(target.method, target.url, headers, "" if target.form else "{}")
             target.cells[name] = (classify(resp, cfg), resp.status, _snippet(resp))
