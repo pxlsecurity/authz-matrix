@@ -457,6 +457,15 @@ class WriteIntentBehindSafeMethods(unittest.TestCase):
             {"method": "GET", "path": "/graphql?query=mutation{deleteUser(id:1){id}}"},
             {"method": "GET", "path": "/graphql", "body": {"query": "mutation { deleteUser(id:1) { id } }"}},
             {"method": "GET", "path": "/graphql", "body": '[{"query": "subscription S { x }"}]'},
+            # Spellings from the follow-up report (19 Dec 2026).
+            {"method": "GET", "path": "/graphql?query=mutation,{deleteUser(id:1){id}}"},
+            {"method": "GET", "path": "/graphql?query=,mutation{deleteUser(id:1){id}}"},
+            {"method": "GET", "path": "/graphql?query=%EF%BB%BFmutation{deleteUser(id:1){id}}"},
+            {"method": "GET", "path": "/graphql", "body": '[{"query": "mutation,{deleteUser(id:1){id}}"}]'},
+            {"method": "GET", "path": "/items/1", "headers": {"X_HTTP_METHOD_OVERRIDE": "DELETE"}},
+            {"method": "GET", "path": "/items/1?a=1;_method=DELETE"},
+            {"method": "GET", "path": "/items/1", "body": '{"_method": "DELETE"}'},
+            {"method": "GET", "path": '/graphql?operationName=DeleteUser&extensions={"persistedQuery":{"version":1,"sha256Hash":"ab"}}'},
         ]
         for spec in writes:
             self.assertTrue(core.write_intent(spec["method"], "https://app.example.test" + spec["path"],

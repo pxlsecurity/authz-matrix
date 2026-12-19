@@ -160,7 +160,8 @@ def classify(baseline, resp, cfg, allowed, floor):
 
 
 OVERRIDE_HEADERS = ("x-http-method-override", "x-http-method", "x-method-override", "x-original-method")
-GRAPHQL_WRITE = re.compile(r"(?:^|[\s{}])(mutation|subscription)(?=[\s{(@]|$)", re.I)
+# Word boundaries, not a list of neighbours: GraphQL ignores commas and the BOM like whitespace (spec 2.1).
+GRAPHQL_WRITE = re.compile(r"(?<![A-Za-z0-9_])(mutation|subscription)(?![A-Za-z0-9_])", re.I)
 
 
 def _graphql_writes(document):
@@ -170,34 +171,50 @@ def _graphql_writes(document):
     return bool(GRAPHQL_WRITE.search(document))
 
 
+def _override_header(name):
+    name = str(name).lower().replace("_", "-")
+    return name in OVERRIDE_HEADERS or ("method" in name and "override" in name)
+
+
+def _params(text):
+    """Query or form parameters, split on & and ; alike (Rack and others accept both)."""
+    return parse_qsl(str(text).replace(";", "&"), keep_blank_values=True)
+
+
 def write_intent(method, url, headers=None, body=None):
-    """Why a request can change data, or "". Looks past the literal method: overrides and GraphQL mutations."""
+    """Why a request can change data, or "". Looks past the literal method: overrides and GraphQL mutations.
+    When in doubt it answers "write": a skipped read costs less than a replayed write."""
     if method not in SAFE_METHODS:
         return method
     for key, value in (headers or {}).items():
-        if key.lower() in OVERRIDE_HEADERS and str(value).strip().upper() not in SAFE_METHODS:
+        if _override_header(key) and str(value).strip().upper() not in SAFE_METHODS:
             return f"{method} with {key}: {str(value).strip()[:20]}"
-    params = parse_qsl(urlsplit(url).query, keep_blank_values=True)
-    if isinstance(body, str) and "=" in body and not body.lstrip().startswith(("{", "[")):
-        params += parse_qsl(body, keep_blank_values=True)
-    for key, value in params:
-        if key.lower() == "_method" and value.strip().upper() not in SAFE_METHODS:
-            return f"{method} with _method={value.strip()[:20]}"
-        if key.lower() == "query" and _graphql_writes(value):
-            return f"{method} carrying a GraphQL mutation"
-    documents = []
+    params = _params(urlsplit(url).query)
     parsed = body
     if isinstance(body, str):
         try:
-            parsed = json.loads(body)
+            parsed = json.loads(body.lstrip("\ufeff"))
         except ValueError:
             parsed = None
-            documents.append(body)
-    for item in parsed if isinstance(parsed, list) else [parsed]:
-        if isinstance(item, dict):
-            documents.append(item.get("query"))
+            if "=" in body:
+                params += _params(body)
+    items = [x for x in (parsed if isinstance(parsed, list) else [parsed]) if isinstance(x, dict)]
+    for item in items:
+        params += [(str(k), v if isinstance(v, str) else json.dumps(v)) for k, v in item.items()]
+    documents = [body] if isinstance(body, str) and parsed is None else []
+    persisted = False
+    for key, value in params:
+        key = key.lower()
+        if key == "_method" and str(value).strip().upper() not in SAFE_METHODS:
+            return f"{method} with _method={str(value).strip()[:20]}"
+        if key == "query":
+            documents.append(value)
+        if key == "extensions" and "persistedquery" in str(value).lower():
+            persisted = True
     if any(_graphql_writes(d) for d in documents):
         return f"{method} carrying a GraphQL mutation"
+    if persisted and not any(isinstance(d, str) and d.strip() for d in documents):
+        return f"{method} with a GraphQL persisted query (operation not visible)"
     return ""
 
 
