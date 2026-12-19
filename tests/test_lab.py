@@ -609,3 +609,45 @@ class ConfiguredHeaderEverywhere(unittest.TestCase):
         bob = [h for h in self.sent if h.get("Authorization") == "Bearer bob"]
         self.assertEqual(len(bob), 1)
         self.assertNotIn("X-Identity", bob[0])
+
+
+class DeniedStatusWithOwnerData(unittest.TestCase):
+    """A 401/403/404/405 or a sign-in redirect whose body carries the owner's record is a leak (report, 19 Dec 2026)."""
+
+    RECORD = b'{"id": 4711, "owner": "alice", "iban": "DE89370400440532013000", "email": "alice@example.test", "balance": "1520.75"}'
+
+    def run_with(self, status, headers=None, body=None):
+        from authz_matrix.httpc import Response
+        record = self.RECORD
+
+        class Rec:
+            def send(inner, method, url, hdrs, body_=None):
+                if hdrs.get("Authorization") == "Bearer alice":
+                    return Response(200, {}, record, "")
+                return Response(status, dict(headers or {}), record if body is None else body, "")
+        cfg = {"identities": {"alice": core.Identity("alice", {"Authorization": "Bearer alice"}),
+                              "bob": core.Identity("bob", {"Authorization": "Bearer bob"}),
+                              "anon": core.Identity("anon", {}, True)},
+               "base_url": "https://app.example.test/", "scope": ["app.example.test"], "rate": 0, "timeout": 5,
+               "requests": [{"method": "GET", "path": "/api/accounts/4711"}], "default_owner": "alice",
+               "threshold": 0.9, "partial": 0.6, "denied_patterns": []}
+        row = core.run(cfg, client=Rec())[0]
+        return {c.identity: c for c in row.cells}
+
+    def test_owner_record_under_denied_status_is_same(self):
+        for status, headers in ((401, None), (403, None), (404, None), (405, None), (302, {"location": "/login"})):
+            cells = self.run_with(status, headers)
+            for name in ("bob", "anon"):
+                cell = cells[name]
+                self.assertEqual(cell.verdict, core.SAME, (status, name, cell.note))
+                self.assertIn("owner's data", cell.note)
+                self.assertTrue(cell.proof, (status, name))
+            self.assertIn(str(status) if status != 302 else "redirect", cells["bob"].note)
+
+    def test_genuine_denials_stay_denied(self):
+        cells = self.run_with(403, body=b'{"error": "forbidden"}')
+        self.assertEqual(cells["bob"].verdict, core.DENIED)
+        self.assertEqual(cells["bob"].proof, [])
+        cells = self.run_with(302, {"location": "/login"}, body=b"")
+        self.assertEqual(cells["anon"].verdict, core.DENIED)
+        self.assertEqual(cells["anon"].proof, [])

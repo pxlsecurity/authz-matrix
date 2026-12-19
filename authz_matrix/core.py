@@ -153,6 +153,18 @@ def _looks_denied(resp, patterns):
     return None
 
 
+def _owner_data_in(baseline, resp, cfg, allowed, floor):
+    """(verdict, score) when an answer carries the owner's data whatever its status; None otherwise."""
+    if holds_no_data(baseline.text) or not resp.text.strip():
+        return None
+    score = similarity(baseline.text, resp.text)
+    if score >= floor:
+        return (ALLOWED if allowed else SAME), score
+    if score >= cfg["partial"]:
+        return (ALLOWED if allowed else PARTIAL), score
+    return None
+
+
 def classify(baseline, resp, cfg, allowed, floor):
     """Compare one answer with the owner's answer."""
     if resp.error:
@@ -160,11 +172,20 @@ def classify(baseline, resp, cfg, allowed, floor):
     if resp.status >= 500:
         return ERROR, 0.0, f"HTTP {resp.status}"
     reason = _looks_denied(resp, cfg["denied_patterns"])
-    if reason:
-        return DENIED, 0.0, reason
-    if 300 <= resp.status < 400:
-        if 300 <= baseline.status < 400 and resp.headers.get("location") == baseline.headers.get("location"):
-            return (ALLOWED if allowed else SAME), 1.0, "same redirect as the owner"
+    redirect = 300 <= resp.status < 400
+    if redirect and not reason and 300 <= baseline.status < 400 \
+            and resp.headers.get("location") == baseline.headers.get("location"):
+        return (ALLOWED if allowed else SAME), 1.0, "same redirect as the owner"
+    if reason or redirect:
+        # The body decides, not the status line: a 401/403/404 or a redirect to sign-in that still carries the
+        # owner's record is a leak (report, 19 Dec 2026).
+        leaked = _owner_data_in(baseline, resp, cfg, allowed, floor)
+        if leaked:
+            verdict, score = leaked
+            what = reason or f"redirect to {resp.headers.get('location', '')[:80]}"
+            return verdict, score, f"{what} but the body carries the owner's data"
+        if reason:
+            return DENIED, 0.0, reason
         return DIFFERENT, 0.0, f"redirect to {resp.headers.get('location', '')[:80]}"
     score = similarity(baseline.text, resp.text)
     if score >= floor:
