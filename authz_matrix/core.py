@@ -4,7 +4,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
-from urllib.parse import parse_qsl, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote_plus, urljoin, urlsplit, urlunsplit
 
 from . import __version__
 from .compare import owner_identifiers_in, containment, holds_no_data, shared_values, similarity
@@ -23,6 +23,77 @@ SIGN_IN_NAME = re.compile(r"auth|token|session|api[-_]?key|apikey|csrf|xsrf|secr
 def is_sign_in_header(name):
     name = str(name).lower()
     return name in IDENTITY_HEADERS or bool(SIGN_IN_NAME.search(name))
+
+
+# Query, form, JSON and path parameters that carry a sign-in value (report by Mehmet: ?access_token= and a
+# refresh_token in the body survived import and were replayed as every identity). Exact names, plus any name that
+# contains one of the unmistakable words.
+SECRET_PARAM_NAMES = {"access_token", "id_token", "refresh_token", "token", "auth", "apikey", "api_key", "key",
+                      "session", "sessionid", "session_id", "sid", "jwt", "code", "password", "passwd", "pwd",
+                      "client_secret", "secret", "signature", "sig", "jsessionid", "phpsessid", "aspsessionid",
+                      "auth_token", "authtoken", "bearer", "otp", "pin", "ticket", "nonce", "csrf", "xsrf"}
+SECRET_PARAM_WORD = re.compile(r"token|secret|passw|api[-_]?key|session|jwt|signature|credential|csrf|xsrf", re.I)
+# What a moved value is replaced by in a stored request. The replay puts in the calling identity's own value, or
+# leaves the parameter out when that identity has none: never another identity's value.
+SECRET_REF = re.compile(r"\{\{secret:([A-Za-z0-9_.\-]+)\}\}")
+
+
+def is_secret_param(name):
+    name = unquote_plus(str(name)).strip().lower()
+    return name in SECRET_PARAM_NAMES or bool(SECRET_PARAM_WORD.search(name))
+
+
+def secret_name(name):
+    """A parameter name as it appears in a placeholder and in an identity's 'secrets'."""
+    return re.sub(r"[^A-Za-z0-9_.\-]", "_", unquote_plus(str(name)).strip())
+
+
+def secret_ref(name):
+    return "{{secret:" + secret_name(name) + "}}"
+
+
+def _fill_pieces(text, separator, identity):
+    """name={{secret:x}} pieces get this identity's value, or are left out when it has none."""
+    out = []
+    for piece in text.split(separator):
+        match = SECRET_REF.search(piece)
+        if not match:
+            out.append(piece)
+            continue
+        value = (identity.secrets if identity else {}).get(match.group(1))
+        if value is None:
+            continue
+        out.append(SECRET_REF.sub(lambda m: str((identity.secrets or {}).get(m.group(1), "")), piece))
+    return separator.join(out)
+
+
+def fill_secrets(url, body, identity):
+    """The request as `identity` sends it: placeholders replaced by its own values, or the parameter removed."""
+    if SECRET_REF.search(url):
+        parts = urlsplit(url)
+        path = "/".join(_fill_pieces(segment, ";", identity) for segment in parts.path.split("/"))
+        url = urlunsplit((parts.scheme, parts.netloc, path, _fill_pieces(parts.query, "&", identity), parts.fragment))
+    if isinstance(body, (dict, list)):
+        body = json.dumps(body)
+    if isinstance(body, str) and SECRET_REF.search(body):
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            for key, value in list(parsed.items()):
+                match = SECRET_REF.fullmatch(value) if isinstance(value, str) else None
+                if match:
+                    own = (identity.secrets if identity else {}).get(match.group(1))
+                    if own is None:
+                        del parsed[key]
+                    else:
+                        parsed[key] = own
+            body = json.dumps(parsed)
+        else:
+            body = _fill_pieces(body, "&", identity)
+        body = SECRET_REF.sub("", body)                  # anything left over carries no value at all
+    return SECRET_REF.sub("", url), body
 
 
 def strips(name, identity_names=()):
@@ -55,6 +126,8 @@ class Identity:
     origins: list = field(default_factory=list)
     # Send the sign-in headers to any scheme and port in scope (the operator chose this explicitly).
     allow_insecure: bool = False
+    # Sign-in values that travel as query, form, JSON or path parameters: name -> value. Fill {{secret:name}}.
+    secrets: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -111,14 +184,16 @@ def load_config(path, need_requests=True):
     identities = {}
     for name, spec in cfg["identities"].items():
         headers = {k: _expand(v) for k, v in (spec.get("headers") or {}).items()}
+        secrets = {secret_name(k): str(_expand(v)) for k, v in (spec.get("secrets") or {}).items()}
         origins = []
         for text in spec.get("origins") or []:
             value = origin(str(text))
             if value[0] not in DEFAULT_PORTS or not value[1]:
                 raise ConfigError(f"identity '{name}': origin '{text}' must look like https://host:port")
             origins.append(value)
-        identities[name] = Identity(name=name, headers=headers, anonymous=not headers, origins=origins,
-                                    allow_insecure=spec.get("allow_insecure") is True)
+        identities[name] = Identity(name=name, headers=headers, anonymous=not headers and not secrets,
+                                    origins=origins, allow_insecure=spec.get("allow_insecure") is True,
+                                    secrets=secrets)
     requests = cfg.get("requests")
     if isinstance(requests, str):
         requests = load_json(os.path.join(base_dir, requests))
@@ -218,7 +293,7 @@ def identity_refusal(identity, url, cfg):
     """Why this identity's sign-in headers must not go to this address, or "".
     Headers captured over https never go over plain http or to another port (report: musehunt15). Without a recorded
     origin (a hand-written identity), plain http is allowed only when nothing in the configuration uses https."""
-    if identity.anonymous or not identity.headers or identity.allow_insecure or cfg.get("allow_http_identities"):
+    if identity.anonymous or not (identity.headers or identity.secrets) or identity.allow_insecure or cfg.get("allow_http_identities"):
         return ""
     scheme, host, port = origin(url)
     if identity.origins:
@@ -417,7 +492,12 @@ def run(cfg, client=None, allow_writes=False, only=None, progress=None, keep=Non
             continue
         if isinstance(body, (dict, list)):
             body = json.dumps(body)
-        send = lambda ident: client.send(method, url, _headers_for(spec.get("headers"), identities[ident], identities, url, cfg), body)
+
+        def send(ident):
+            identity = identities[ident]
+            own_url, own_body = fill_secrets(url, body, None if identity_refusal(identity, url, cfg) else identity)
+            return client.send(method, own_url, _headers_for(spec.get("headers"), identity, identities, url, cfg),
+                               own_body)
 
         baseline = send(owner)
         if keep:
@@ -471,7 +551,8 @@ def check_sessions(cfg, client):
         if refused:
             failed.append(f"{identity.name} (session check not sent: {refused})")
             continue
-        resp = client.send("GET", url, _headers_for(spec.get("headers"), identity, cfg["identities"], url, cfg))
+        own_url, _ = fill_secrets(url, None, identity)
+        resp = client.send("GET", own_url, _headers_for(spec.get("headers"), identity, cfg["identities"], url, cfg))
         ok = not resp.error and 200 <= resp.status < 300 and (expect is None or expect.search(resp.text))
         if not ok:
             failed.append(f"{identity.name} ({resp.error or 'HTTP ' + str(resp.status)})")

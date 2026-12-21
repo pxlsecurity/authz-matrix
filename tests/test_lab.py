@@ -928,3 +928,92 @@ class WriteActionNormalised(unittest.TestCase):
     def test_path_parameters_are_not_sent(self):
         target = self.plan(["/api/notes;jsessionid=abc"])["/api/notes;jsessionid=abc"]
         self.assertNotIn("jsessionid", target.url)
+
+
+class SecretsInQueryAndBody(unittest.TestCase):
+    """Sign-in values in the query string, the body and the address leave the request list (report by Mehmet)."""
+
+    def har(self, query, body, auth):
+        return {"log": {"entries": [
+            {"request": {"method": "GET", "url": f"https://user:hunter2@app.example.test/api/me?access_token={query}&page=1",
+                         "headers": [{"name": "Authorization", "value": auth}]}},
+            {"request": {"method": "POST", "url": "https://app.example.test/api/session/refresh",
+                         "headers": [{"name": "Authorization", "value": auth},
+                                     {"name": "Content-Type", "value": "application/x-www-form-urlencoded"}],
+                         "postData": {"text": f"refresh_token={body}&keep=yes"}}},
+            {"request": {"method": "POST", "url": "https://app.example.test/api/items;jsessionid=" + query,
+                         "headers": [], "postData": {"text": json.dumps({"id_token": body, "name": "x"})}}}]}}
+
+    def init(self):
+        work = tempfile.mkdtemp()
+        paths = []
+        for name, query, body in (("alice", "QUERYSECRET", "BODYSECRET"), ("bob", "BOBQUERY", "BOBBODY")):
+            path = os.path.join(work, name + ".har")
+            json.dump(self.har(query, body, "Bearer " + name.upper() + "-HEADER"), open(path, "w"))
+            paths += ["--har", f"{name}={path}"]
+        self.assertEqual(cli.main(["init", "-o", os.path.join(work, "t"), "--scope", "app.example.test"] + paths), 0)
+        return os.path.join(work, "t")
+
+    def test_request_list_holds_no_secret(self):
+        folder = self.init()
+        stored = open(os.path.join(folder, "requests.json")).read() + open(os.path.join(folder, "config.json")).read()
+        for value in ("QUERYSECRET", "BODYSECRET", "ALICE-HEADER", "hunter2", "user:"):
+            self.assertNotIn(value, stored)
+        self.assertIn("{{secret:access_token}}", stored)
+        env = open(os.path.join(folder, "secrets.env")).read()
+        self.assertIn("QUERYSECRET", env)
+        self.assertIn("BOBBODY", env)
+        dumped = json.dumps(importers.from_har(os.path.join(os.path.dirname(folder), "alice.har"), "alice",
+                                               ["app.example.test"]))
+        self.assertNotIn("QUERYSECRET", dumped)
+        self.assertNotIn("BODYSECRET", dumped)
+
+    def test_each_identity_sends_only_its_own_value(self):
+        folder = self.init()
+        cli.load_env_file(os.path.join(folder, "secrets.env"))
+        cfg = core.load_config(os.path.join(folder, "config.json"))
+        sent = []
+
+        class Rec:
+            def send(self, method, url, headers, body=None):
+                from authz_matrix.httpc import Response
+                sent.append((headers.get("Authorization"), url, body or ""))
+                return Response(200, {}, b'{"id": 1, "name": "alice-owned-record"}', "")
+
+        core.run(cfg, client=Rec(), allow_writes=True)
+        self.assertTrue(sent)
+        for auth, url, body in sent:
+            text = url + body
+            self.assertNotIn("{{secret", text)
+            if auth == "Bearer ALICE-HEADER":
+                self.assertTrue("QUERYSECRET" in text or "BODYSECRET" in text, text)
+            else:
+                self.assertNotIn("QUERYSECRET", text)
+                self.assertNotIn("BODYSECRET", text)
+            if auth is None:                                                       # anonymous: parameter left out
+                self.assertNotIn("access_token", text)
+                self.assertNotIn("refresh_token", text)
+                self.assertNotIn("id_token", text)
+        bob = [u + b for a, u, b in sent if a == "Bearer BOB-HEADER"]
+        self.assertTrue(any("access_token=BOBQUERY" in t for t in bob))
+        self.assertTrue(any("refresh_token=BOBBODY" in t for t in bob))
+        self.assertIn("https://app.example.test/api/me?access_token=QUERYSECRET&page=1",
+                      [u for a, u, b in sent if a == "Bearer ALICE-HEADER"])
+
+    def test_evidence_and_reports_hold_no_secret(self):
+        folder = self.init()
+        cli.load_env_file(os.path.join(folder, "secrets.env"))
+        cfg = core.load_config(os.path.join(folder, "config.json"))
+        evidence = tempfile.mkdtemp()
+
+        class Echo:
+            def send(self, method, url, headers, body=None):
+                from authz_matrix.httpc import Response
+                return Response(200, {}, json.dumps({"url": url, "body": body or ""}).encode(), "")
+
+        rows = core.run(cfg, client=Echo(), allow_writes=True, keep=cli._evidence_writer(evidence, cfg["identities"]))
+        from authz_matrix import report
+        text = report.to_markdown(rows, cfg) + report.to_json(rows, cfg) + report.to_html(rows, cfg)
+        text += "".join(open(os.path.join(evidence, f)).read() for f in os.listdir(evidence))
+        for value in ("QUERYSECRET", "BODYSECRET", "BOBQUERY", "BOBBODY"):
+            self.assertNotIn(value, text)

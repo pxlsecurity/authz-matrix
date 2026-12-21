@@ -10,10 +10,15 @@ from . import __version__
 from .core import ConfigError, identity_header_names, is_sign_in_header, check_sessions, load_config, refused_everywhere, run, summarise
 from .httpc import Client
 from .importers import (burp_sign_in_origins, describe_dropped, from_burp, from_har, guess_session_check, hosts_in_har,
-                        identity_from_har, split_by_origin)
-from .core import origin_text
+                        identity_from_har, params_from_har, split_by_origin)
+from .core import SECRET_REF, origin_text
 from .report import to_html, to_json, to_markdown
 from . import writes
+
+def core_secret_refs(item):
+    """Names of the {{secret:name}} placeholders in a stored request."""
+    return SECRET_REF.findall(str(item.get("url", "")) + "\n" + str(item.get("body") or ""))
+
 
 def _secret_header(name, identity_names=()):
     return is_sign_in_header(name) or str(name).lower() in identity_names
@@ -24,8 +29,9 @@ def _evidence_writer(folder, identities=None):
     os.makedirs(folder, exist_ok=True)
     identities = identities or {}
     identity_names = identity_header_names(identities)
-    values = sorted({str(v) for ident in identities.values() for v in ident.headers.values() if len(str(v)) >= 6},
-                    key=len, reverse=True)
+    values = {str(v) for ident in identities.values() for v in ident.headers.values() if len(str(v)) >= 6}
+    values |= {str(v) for ident in identities.values() for v in ident.secrets.values() if len(str(v)) >= 4}
+    values = sorted(values, key=len, reverse=True)
 
     def scrub(text):
         for value in values:
@@ -78,10 +84,13 @@ def cmd_init(args):
     requests = from_har(pairs[0][1], owner, scope)
     if not requests:
         raise ConfigError(f"no requests to {', '.join(scope)} in {pairs[0][1]}: check --scope")
-    identities, secrets, empty, dropped = {}, [], [], []
+    identities, secrets, empty, dropped, userinfo = {}, [], [], [], []
     for name, path in pairs:
         headers, origins = identity_from_har(path, scope, with_origins=True)
-        if not headers:
+        params = params_from_har(path, scope)
+        if params.pop("userinfo", None) is not None:
+            userinfo.append(name)
+        if not headers and not params:
             empty.append(name)
         entry = {}
         for header, value in sorted(headers.items()):
@@ -89,6 +98,14 @@ def cmd_init(args):
             secrets.append(f"{variable}={value}")
             entry[header] = "${" + variable + "}"
         identities[name] = {"headers": entry}
+        if params:
+            # Sign-in values sent as query, form, JSON or path parameters (report by Mehmet). requests.json holds a
+            # {{secret:name}} placeholder; the replay fills in each identity's own value or leaves the parameter out.
+            identities[name]["secrets"] = {}
+            for param, value in sorted(params.items()):
+                variable = "AUTHZ_" + re.sub(r"[^A-Z0-9]", "_", f"{name}_param_{param}".upper())
+                secrets.append(f"{variable}={value}")
+                identities[name]["secrets"][param] = "${" + variable + "}"
         if origins:
             # Addresses only, no values: the replay keeps these headers on the scheme and port they came from.
             identities[name]["origins"] = [origin_text(o) for o in origins]
@@ -132,6 +149,13 @@ def cmd_init(args):
     else:
         print("session check: none found. Add \"session_check\": {\"path\": \"/api/me\"} to config.json if the "
               "application has such a request", file=sys.stderr)
+    moved = sorted({m for r in requests for m in core_secret_refs(r)})
+    if moved:
+        print(f"sign-in values in addresses or bodies: {', '.join(moved)} moved to secrets.env; requests.json holds "
+              "{{secret:name}} placeholders, and each identity sends only its own value (or none)", file=sys.stderr)
+    for name in userinfo:
+        print(f"warning: '{name}': user:password@ in captured addresses was removed and is not replayed",
+              file=sys.stderr)
     for name in empty:
         print(f"warning: no sign-in headers found for '{name}' in its HAR file: it will act as an anonymous caller",
               file=sys.stderr)
@@ -240,11 +264,20 @@ def cmd_writes(args):
 def cmd_import(args):
     scope = [s.lower() for s in (args.scope or [])]
     loader = from_har if args.command == "import-har" else from_burp
-    items = loader(args.file, args.owner, scope, args.include_static)
+    found = {}
+    items = loader(args.file, args.owner, scope, args.include_static, secrets=found)
     if args.command == "import-har":
         origins = identity_from_har(args.file, scope, with_origins=True)[1]
     else:
         origins = burp_sign_in_origins(args.file, scope)
+    moved = sorted({m for r in items for m in core_secret_refs(r)})
+    if moved:
+        print(f"warning: sign-in values in addresses or bodies were replaced by placeholders and not written: "
+              f"{', '.join(moved)}. To replay them, give each identity its own value in the configuration, for "
+              "example \"secrets\": {\"" + moved[0] + "\": \"${MY_VALUE}\"}; an identity without one sends the "
+              "request without that parameter", file=sys.stderr)
+    if "userinfo" in found:
+        print("warning: user:password@ in captured addresses was removed and is not replayed", file=sys.stderr)
     kept, other = split_by_origin(items, origins)
     if other:
         print("warning: " + describe_dropped(other, origins), file=sys.stderr)
@@ -258,7 +291,7 @@ def cmd_import(args):
     if args.output:
         with open(args.output, "w", encoding="utf-8") as handle:
             handle.write(text + "\n")
-        print(f"{len(items)} request(s) written to {args.output} (sign-in headers removed)", file=sys.stderr)
+        print(f"{len(items)} request(s) written to {args.output} (sign-in headers and values removed)", file=sys.stderr)
     else:
         print(text)
     return 0

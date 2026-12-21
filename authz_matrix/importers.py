@@ -4,9 +4,10 @@ import base64
 import json
 import re
 import xml.etree.ElementTree as ET
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
-from .core import in_scope, is_sign_in_header, origin, origin_text, parse_scope_entry, strips
+from .core import (in_scope, is_secret_param, is_sign_in_header, origin, origin_text, parse_scope_entry, secret_name,
+                   secret_ref, strips)
 
 STATIC = re.compile(r"\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|mp4|webm)$", re.I)
 
@@ -24,6 +25,57 @@ def _clean(headers):
     return {k: v for k, v in headers.items() if not strips(k) and not k.startswith(":")}
 
 
+def _move_pieces(text, separator, found):
+    """name=value pieces whose name looks like a sign-in value: the value goes to `found`, a placeholder stays."""
+    out = []
+    for piece in text.split(separator):
+        name, sep, value = piece.partition("=")
+        if sep and value and is_secret_param(name):
+            found[secret_name(name)] = value
+            piece = name + "=" + secret_ref(name)
+        out.append(piece)
+    return separator.join(out)
+
+
+def move_secrets(url, body=None, found=None):
+    """(url, body) with sign-in values in the query, ;path-parameters, a form body or a top-level JSON object replaced
+    by {{secret:name}}, and the user:password@ part of the address removed (report by Mehmet). The values go into
+    `found` (name -> value as captured), so they can be kept private like sign-in headers."""
+    found = {} if found is None else found
+    parts = urlsplit(url)
+    netloc = parts.netloc
+    if "@" in netloc:
+        userinfo, _, netloc = netloc.rpartition("@")
+        found["userinfo"] = userinfo
+    path = "/".join(_move_pieces(segment, ";", found) if ";" in segment else segment
+                    for segment in parts.path.split("/"))
+    url = urlunsplit((parts.scheme, netloc, path, _move_pieces(parts.query, "&", found), parts.fragment))
+    if isinstance(body, str) and body:
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            changed = False
+            for key, value in parsed.items():
+                if isinstance(value, str) and value and is_secret_param(key):
+                    found[secret_name(key)] = value
+                    parsed[key] = secret_ref(key)
+                    changed = True
+            if changed:
+                body = json.dumps(parsed)
+        elif parsed is None and "=" in body:
+            body = _move_pieces(body, "&", found)
+    return url, body
+
+
+def _scrub(item, found):
+    item["url"], body = move_secrets(item["url"], item.get("body"), found)
+    if body:
+        item["body"] = body
+    return item
+
+
 def _dedupe(items):
     seen, out = set(), []
     for item in items:
@@ -34,7 +86,9 @@ def _dedupe(items):
     return out
 
 
-def from_har(path, owner, scope=(), include_static=False):
+def from_har(path, owner, scope=(), include_static=False, secrets=None):
+    """`secrets`, when given, receives the sign-in values moved out of URLs and bodies (name -> value)."""
+    secrets = {} if secrets is None else secrets
     with open(path, "r", encoding="utf-8") as handle:
         entries = json.load(handle)["log"]["entries"]
     items = []
@@ -47,11 +101,12 @@ def from_har(path, owner, scope=(), include_static=False):
         text = (req.get("postData") or {}).get("text")
         if text:
             item["body"] = text
-        items.append(item)
+        items.append(_scrub(item, secrets))
     return _dedupe(items)
 
 
-def from_burp(path, owner, scope=(), include_static=False):
+def from_burp(path, owner, scope=(), include_static=False, secrets=None):
+    secrets = {} if secrets is None else secrets
     items = []
     for node in ET.parse(path).getroot().iter("item"):
         url = node.findtext("url") or ""
@@ -67,7 +122,7 @@ def from_burp(path, owner, scope=(), include_static=False):
         item = {"method": lines[0].split(" ")[0].upper(), "url": url, "owner": owner, "headers": _clean(headers)}
         if body:
             item["body"] = body.decode("utf-8", "replace")
-        items.append(item)
+        items.append(_scrub(item, secrets))
     return _dedupe(items)
 
 
@@ -85,12 +140,27 @@ def identity_from_har(path, scope=(), with_origins=False):
         req = entry["request"]
         if not _keep(req["url"], scope, True):
             continue
+        if move_secrets(req["url"], (req.get("postData") or {}).get("text"), {}) != \
+                (req["url"], (req.get("postData") or {}).get("text")):
+            origins.add(origin(req["url"]))
         for header in req.get("headers", []):
             if is_sign_in_header(header["name"]) and header["value"]:
                 found[header["name"].lower()] = (header["name"], header["value"])
                 origins.add(origin(req["url"]))
     headers = {name: value for name, value in found.values()}
     return (headers, secure_origins(origins)) if with_origins else headers
+
+
+def params_from_har(path, scope=()):
+    """The sign-in values a session sent as parameters: the latest value of each name, from in-scope requests."""
+    with open(path, "r", encoding="utf-8") as handle:
+        entries = json.load(handle)["log"]["entries"]
+    found = {}
+    for entry in entries:
+        req = entry["request"]
+        if _keep(req["url"], scope, True):
+            move_secrets(req["url"], (req.get("postData") or {}).get("text"), found)
+    return found
 
 
 def secure_origins(origins):
@@ -132,6 +202,8 @@ def burp_sign_in_origins(path, scope=()):
             continue
         data = base64.b64decode(raw.text or "") if raw.get("base64") == "true" else (raw.text or "").encode()
         head = re.split(rb"\r?\n\r?\n", data, maxsplit=1)[0].decode("utf-8", "replace")
+        if move_secrets(url)[0] != url:
+            origins.add(origin(url))
         for line in head.replace("\r\n", "\n").split("\n")[1:]:
             name, sep, value = line.partition(": ")
             if sep and is_sign_in_header(name) and value.strip():

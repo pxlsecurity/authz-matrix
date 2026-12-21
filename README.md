@@ -105,6 +105,12 @@ any header whose name looks like one) from their
 HAR file and puts them in `secrets.env`, readable only by you. The configuration and the request list contain no
 sign-in values, so you can keep them with your notes. An `anonymous` caller is added for you.
 
+Sign-in values in the address or the body (`?access_token=`, `refresh_token=` in a form, `"id_token"` in a JSON
+body, `;jsessionid=`, and similar names) go to `secrets.env` too. The request list holds a `{{secret:name}}`
+placeholder instead, and each identity fills in only its own value; an identity without one (such as `anonymous`)
+sends the request without that parameter. A `user:password@` part of an address is removed. `import-har` and
+`import-burp` replace these values the same way and do not write them anywhere.
+
 **3. Run.**
 
 ```sh
@@ -221,7 +227,7 @@ act. `ACCEPTED` cells show where that may have happened.
 | Key | Default | Meaning |
 |---|---|---|
 | `scope` | required | What you may test: `host`, `host:port` or `scheme://host[:port]`. A bare `host` matches any scheme and port; a scheme without a port means its default port, so `https://host` and `host:443` both match `https://host/...`. Anything else is skipped. |
-| `identities` | required | Name → `headers`, optional `origins` and `allow_insecure`. An identity without headers counts as anonymous. `origins` (written by `init`, for example `["https://app.example.com:443"]`) lists where the headers were captured: they are sent only to that scheme and port. `allow_insecure: true` lifts this for one identity. |
+| `identities` | required | Name → `headers`, optional `secrets`, `origins` and `allow_insecure`. An identity without headers or secrets counts as anonymous. `secrets` maps a parameter name to this identity's value for `{{secret:name}}` placeholders in requests. `origins` (written by `init`, for example `["https://app.example.com:443"]`) lists where the headers were captured: they are sent only to that scheme and port. `allow_insecure: true` lifts this for one identity. |
 | `allow_http_identities` | `false` | Without `origins`, sign-in headers go over plain http only when no address in the configuration uses https (a lab). Set this to send them over http anyway. |
 | `requests` | required | A list, or the name of a JSON file with the list. |
 | `base_url` | empty | Prefix for requests that use `path` and not `url`. |

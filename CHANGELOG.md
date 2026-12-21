@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Sign-in values in the query string, `;path-parameters`, a form body or a top-level JSON object (`access_token`,
+  `refresh_token`, `id_token`, `password`, `api_key`, `jsessionid` and similar names) and `user:password@` in the
+  address no longer survive `init`, `import-har` and `import-burp` (reported by Mehmet). The request list holds a
+  `{{secret:name}}` placeholder; `init` moves each user's values to `secrets.env` and the identity's new `secrets`
+  setting. The replay and the session check fill in the calling identity's own value or leave the parameter out, so
+  the owner's value is never sent as another identity or anonymously, and evidence files blank these values.
 - `writes` recognises operations that act without a body behind percent-encoding (also double), `;path-parameters`
   and camelCase or PascalCase names (`/api/%64elete`, `/api/delete;jsessionid=x`, `/api/bulkDelete`,
   `/api/forceLogout`), and knows more verbs (truncate, destroy, drop, void, claim, redeem, spend, burn, grant, settle,
