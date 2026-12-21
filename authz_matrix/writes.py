@@ -16,7 +16,7 @@ import html
 import json
 import re
 from dataclasses import dataclass, field
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
 from . import __version__
 from .core import ConfigError, _headers_for, _looks_denied, in_scope, load_json, refusals
@@ -34,17 +34,45 @@ LEGEND = [
 # Operations that do something without needing a body. They are skipped unless selected with --include.
 ACTION = re.compile(r"(?:^|[/_.\-:])(log-?out|sign-?out|revoke\w*|reset\w*|delete\w*|remove\w*|purge|wipe|clear\w*|"
                     r"cancel\w*|run|execute|exec|trigger|start|stop|restart|reboot|shutdown|send\w*|notify|publish|"
-                    r"deploy|import|sync|rebuild|reindex|approve|reject|pay|charge|refund|transfer|withdraw|"
+                    r"deploy|import|sync|rebuild|reindex|approve|reject|pay|payouts?|charge|refund|transfer|withdraw|"
                     r"activate|deactivate|disable|enable|lock|unlock|archive|restore|retry|resend|invite|"
                     r"regenerate|rotate|flush|migrate|close|terminate|kill|erase|erasure\w*|checkout|confirm\w*|accept|"
                     r"decline|complete|finali[sz]e|commit|subscribe|unsubscribe|upgrade|downgrade|promote|demote|ban|"
-                    r"suspend|block|unblock|merge|clone|duplicate|backup|generate\w*)(?:$|[/_.\-:?])", re.I)
+                    r"suspend|block|unblock|merge|clone|duplicate|backup|generate\w*|truncate|destroy|drop|void|"
+                    r"claim|redeem|spend|burn|grant|settle\w*|unlink|detach|disconnect|deprovision|unregister|"
+                    r"expire|invalidate|impersonate|elevate|escalate|assign|unassign|empty|nuke)(?:$|[/_.\-:?])", re.I)
 SENSITIVE = re.compile(r"admin|manage|setting|config|role|permission|privilege|tenant|organi[sz]ation|billing|payment|"
                        r"user|account|key|secret|token|webhook|audit|policy|license|licence", re.I)
 
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 _PLACEHOLDER = re.compile(r"\{[^{}/]*\}|:[A-Za-z_]\w*$|^<[^<>/]*>$")
 NIL_UUID = "00000000-0000-4000-8000-000000000000"
+
+
+def action_path(path):
+    """The address as the ACTION pattern should read it (report by Mehmet): percent-encoding undone (repeatedly, so
+    double encoding does not hide a verb), ;path-parameters removed and camelCase or PascalCase words split, so
+    /api/%64elete, /api/delete;jsessionid=x and /api/bulkDelete all read as a delete. Words stay whole: runtime-info
+    does not read as run."""
+    for _ in range(5):
+        decoded = unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    path = strip_path_params(path)
+    path = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", path)
+    return re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "-", path)
+
+
+def action_in(path):
+    """The verb that makes an address look like an operation that acts without a body, or ""."""
+    match = ACTION.search(action_path(path))
+    return match.group(1) if match else ""
+
+
+def strip_path_params(path):
+    """/a;jsessionid=x/b becomes /a/b. Path parameters often carry a session, and are not part of the operation."""
+    return "/".join(segment.split(";", 1)[0] for segment in path.split("/"))
 
 
 def neutral_segment(segment):
@@ -108,7 +136,7 @@ def plan(cfg, endpoints_file=None, include=None, skip=None, only=None, base_path
         full = raw if re.match(r"https?://", raw, re.I) else urljoin(cfg["base_url"], raw)
         parts = urlsplit(full)
         segments, replaced = [], 0
-        for segment in parts.path.split("/"):
+        for segment in strip_path_params(parts.path).split("/"):
             new, changed = neutral_segment(segment)
             replaced += changed
             segments.append(new)
@@ -134,8 +162,8 @@ def plan(cfg, endpoints_file=None, include=None, skip=None, only=None, base_path
             target.skip = "left out with --skip"
         elif method == "DELETE" and not replaced and not wanted:
             target.skip = "DELETE without an identifier in the address may remove a whole collection"
-        elif ACTION.search(path) and not wanted:
-            target.skip = f"looks like an operation that acts without a body ('{ACTION.search(path).group(1)}')"
+        elif action_in(path) and not wanted:
+            target.skip = f"looks like an operation that acts without a body ('{action_in(path)}')"
     return targets
 
 

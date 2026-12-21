@@ -176,9 +176,10 @@ sweep from changing data:
 
 - **Empty body.** Every request goes out with `{}` (or an empty form), never with the captured body.
 - **Identifiers replaced.** Numbers, UUIDs and long tokens in the address become values that cannot exist
-  (`/users/42` becomes `/users/0`), and the query string is dropped.
-- **Operations that act without a body are left out**: sign out everywhere, run a job, reset, checkout and similar
-  words in the address, and `DELETE` on an address without an identifier. Bring one back with `--include REGEX`;
+  (`/users/42` becomes `/users/0`), and the query string and `;path-parameters` are dropped.
+- **Operations that act without a body are left out**: sign out everywhere, run a job, reset, checkout, claim,
+  redeem, truncate and similar words in the address, and `DELETE` on an address without an identifier. The words are
+  found behind percent-encoding, `;path-parameters` and inside camelCase names (`/api/%64elete`, `/api/bulkDelete`). Bring one back with `--include REGEX`;
   take more out with `--skip REGEX`.
 
 The write endpoints come from the requests in your configuration (the `POST`, `PUT`, `PATCH` and `DELETE` requests of

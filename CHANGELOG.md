@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `writes` recognises operations that act without a body behind percent-encoding (also double), `;path-parameters`
+  and camelCase or PascalCase names (`/api/%64elete`, `/api/delete;jsessionid=x`, `/api/bulkDelete`,
+  `/api/forceLogout`), and knows more verbs (truncate, destroy, drop, void, claim, redeem, spend, burn, grant, settle,
+  payout, unlink, detach, disconnect and others). Path parameters are no longer sent (reported by Mehmet).
 - Sign-in headers stay on the scheme and port they were captured on (reported by musehunt15). `init` records the
   origin of each user's sign-in headers (address only, no value); the replay, the session check and the write sweep
   do not send them over plain http or to another port, and `init`, `import-har` and `import-burp` leave such

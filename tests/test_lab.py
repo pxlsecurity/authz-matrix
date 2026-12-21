@@ -901,3 +901,30 @@ class SchemeAndPortScope(unittest.TestCase):
         self.assertEqual([i["url"] for i in items], [url])
         headers, origins = importers.identity_from_har(path, ["https://app.example.com"], with_origins=True)
         self.assertEqual((list(headers), origins), (["Cookie"], [("https", "app.example.com", 443)]))
+
+
+class WriteActionNormalised(unittest.TestCase):
+    """Action-style operations are recognised behind encoding, path parameters and camelCase (report by Mehmet)."""
+
+    def plan(self, paths):
+        cfg = {"base_url": "https://app.example.test", "scope": ["app.example.test"], "identities": {},
+               "requests": [{"method": "POST", "path": p} for p in paths]}
+        return {t.original: t for t in writes.plan(cfg)}
+
+    def test_bypass_spellings_are_flagged(self):
+        paths = ["/api/%64elete", "/api/%2564elete", "/api/delete;jsessionid=abc", "/api/bulkDelete",
+                 "/api/hardDelete", "/api/forceLogout", "/api/truncate", "/api/claim", "/api/redeem", "/api/payout",
+                 "/api/HardDelete", "/api/destroy", "/api/drop", "/api/void", "/api/spend", "/api/burn",
+                 "/api/grant", "/api/settle", "/api/unlink", "/api/detach", "/api/disconnect", "/api/wipe",
+                 "/api/delete", "/api/delete/123", "/api/users/delete-all", "/api/logout"]
+        for path, target in self.plan(paths).items():
+            self.assertIn("acts without a body", target.skip, path)
+
+    def test_ordinary_addresses_are_not_flagged(self):
+        for path, target in self.plan(["/api/me", "/api/runtime-info", "/api/settings", "/api/users",
+                                       "/api/dropdown-options", "/api/grants"]).items():
+            self.assertEqual(target.skip, "", path)
+
+    def test_path_parameters_are_not_sent(self):
+        target = self.plan(["/api/notes;jsessionid=abc"])["/api/notes;jsessionid=abc"]
+        self.assertNotIn("jsessionid", target.url)
